@@ -10,6 +10,22 @@ export interface SystemMetrics {
   net_upload_kbps: number;
 }
 
+export interface MetricsHistory {
+  cpu: number[];
+  ram: number[];
+  gpu: number[];
+}
+
+export interface DesktopActivity {
+  cursor_x: number;
+  cursor_y: number;
+  idle_ms: number;
+  win_x: number;
+  win_y: number;
+  win_w: number;
+  win_h: number;
+}
+
 export interface MediaSessionInfo {
   has_media: boolean;
   title: string;
@@ -19,6 +35,7 @@ export interface MediaSessionInfo {
   is_playing: boolean;
   position_ms: number;
   duration_ms: number;
+  can_seek?: boolean;
 }
 
 export interface LyricLine {
@@ -63,4 +80,13 @@ export const DEFAULT_VISIBLE_STATS: VisibleStatsConfig = {
 
 export type IslandMode = 'compact' | 'expanded' | 'lyrics';
 
-export type EyeMood = 'idle' | 'happy' | 'groove' | 'look_at' | 'stress' | 'sleepy' | 'wink' | 'dizzy' | 'charging';
+export type EyeMood =
+  | 'idle'
+  | 'happy'
+  | 'groove'
+  | 'look_at'
+  | 'stress'
+  | 'sleepy'
+  | 'wink'
+  | 'dizzy'
+  | 'charging';

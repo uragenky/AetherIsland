@@ -38,18 +38,19 @@ export const AmbientLyrics: React.FC<AmbientLyricsProps> = ({
     [processedLines, currentPositionMs, offsetMs]
   );
   const activeLine = activeIndex >= 0 ? processedLines[activeIndex] : null;
-  const romanized = activeLine?.romanized?.trim() || null;
+  const hasVisibleText = Boolean(activeLine && activeLine.text.trim().length > 0);
+  const romanized = hasVisibleText ? activeLine?.romanized?.trim() || null : null;
 
   return (
     <div
       className="flex items-center justify-center w-full pointer-events-none select-none"
       style={{ height: `${AMBIENT_LYRICS_HEIGHT}px` }}
     >
-      {activeLine && (
+      {hasVisibleText && activeLine && (
         <motion.div
           key={`${activeLine.time_ms}-${activeLine.text}`}
-          initial={{ opacity: 0, y: 4, filter: 'blur(2px)' }}
-          animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
           className="flex w-full flex-col items-center justify-center gap-0.5"
           style={{

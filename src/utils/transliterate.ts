@@ -1,10 +1,10 @@
-import ALL_KANJI_MAP_RAW from './kanjiMap.json';
+import ALL_KANJI_MAP_RAW from './kanjiMap.json' with { type: 'json' };
 
 const ALL_KANJI_MAP = ALL_KANJI_MAP_RAW as Record<string, string>;
 
 /**
  * Universal Multi-Script Transliteration Engine
- * Converts Non-Latin scripts (Japanese Kanji/Kana, Korean Hangul, Arabic, Cyrillic) into Latin text (Romaji / Pinyin / Latin).
+ * Converts Non-Latin scripts (Japanese Kanji/Kana, Korean Hangul, Arabic, Cyrillic) into Latin text (Romaji / Latin).
  */
 
 // --- 1. Korean Hangul Decomposition (Revised Romanization of Korean) ---
@@ -21,6 +21,15 @@ const HANGUL_FINALS = [
   '', 'k', 'k', 'ks', 'n', 'nj', 'nh', 't', 'l', 'lg', 'lm', 'lb', 'ls', 'lt', 'lp', 'lh', 'm', 'b', 'bs', 's', 'ss', 'ng', 'j', 'ch', 'k', 't', 'p', 'h',
 ];
 
+const HANGUL_COMPAT_JAMO: Record<string, string> = {
+  'ㄱ': 'g', 'ㄲ': 'kk', 'ㄴ': 'n', 'ㄷ': 'd', 'ㄸ': 'tt', 'ㄹ': 'r', 'ㅁ': 'm',
+  'ㅂ': 'b', 'ㅃ': 'pp', 'ㅅ': 's', 'ㅆ': 'ss', 'ㅇ': '', 'ㅈ': 'j', 'ㅉ': 'jj',
+  'ㅊ': 'ch', 'ㅋ': 'k', 'ㅌ': 't', 'ㅍ': 'p', 'ㅎ': 'h',
+  'ㅏ': 'a', 'ㅐ': 'ae', 'ㅑ': 'ya', 'ㅒ': 'yae', 'ㅓ': 'eo', 'ㅔ': 'e', 'ㅕ': 'yeo',
+  'ㅖ': 'ye', 'ㅗ': 'o', 'ㅘ': 'wa', 'ㅙ': 'wae', 'ㅚ': 'oe', 'ㅛ': 'yo', 'ㅜ': 'u',
+  'ㅝ': 'wo', 'ㅞ': 'we', 'ㅟ': 'wi', 'ㅠ': 'yu', 'ㅡ': 'eu', 'ㅢ': 'ui', 'ㅣ': 'i',
+};
+
 function transliterateHangul(char: string): string {
   const code = char.charCodeAt(0);
   if (code < HANGUL_START || code > HANGUL_END) {
@@ -36,7 +45,7 @@ function transliterateHangul(char: string): string {
 
 // --- 2. Japanese Kana to Hepburn Romaji ---
 const KANA_MAP: Record<string, string> = {
-  // Extended Katakana / Hiragana Digraphs & Modern Loanwords
+  // Hiragana Digraphs & Extended Combinations
   'きゃ': 'kya', 'きゅ': 'kyu', 'きょ': 'kyo',
   'しゃ': 'sha', 'しゅ': 'shu', 'しょ': 'sho',
   'ちゃ': 'cha', 'ちゅ': 'chu', 'ちょ': 'cho',
@@ -48,8 +57,15 @@ const KANA_MAP: Record<string, string> = {
   'じゃ': 'ja', 'じゅ': 'ju', 'じょ': 'jo',
   'びゃ': 'bya', 'びゅ': 'byu', 'びょ': 'byo',
   'ぴゃ': 'pya', 'ぴゅ': 'pyu', 'ぴょ': 'pyo',
-  'チェ': 'che', 'シェ': 'she', 'ジェ': 'je',
+  'ふぁ': 'fa', 'ふぃ': 'fi', 'ふぇ': 'fe', 'ふぉ': 'fo',
+  'てぃ': 'ti', 'でぃ': 'di', 'とぅ': 'tu', 'どぅ': 'du',
+  'うぃ': 'wi', 'うぇ': 'we', 'うぉ': 'wo',
+  'しぇ': 'she', 'じぇ': 'je', 'ちぇ': 'che', 'いぇ': 'ye',
+
+  // Katakana Digraphs & Modern Loanwords
+  'チェ': 'che', 'シェ': 'she', 'ジェ': 'je', 'イェ': 'ye',
   'ティ': 'ti', 'ディ': 'di', 'トゥ': 'tu', 'ドゥ': 'du',
+  'テュ': 'tyu', 'デュ': 'dyu', 'フュ': 'fyu', 'ヴュ': 'vyu',
   'ファ': 'fa', 'フィ': 'fi', 'フェ': 'fe', 'フォ': 'fo',
   'ウィ': 'wi', 'ウェ': 'we', 'ウォ': 'wo',
   'ヴァ': 'va', 'ヴィ': 'vi', 'ヴェ': 've', 'ヴォ': 'vo',
@@ -84,6 +100,9 @@ const KANA_MAP: Record<string, string> = {
   'ば': 'ba', 'び': 'bi', 'ぶ': 'bu', 'べ': 'be', 'ぼ': 'bo',
   'ぱ': 'pa', 'ぴ': 'pi', 'ぷ': 'pu', 'ぺ': 'pe', 'ぽ': 'po',
   'ゔ': 'vu',
+  // Standalone small Hiragana (e.g. expressive vowel elongation in lyrics like ねぇ / あぁ)
+  'ぁ': 'a', 'ぃ': 'i', 'ぅ': 'u', 'ぇ': 'e', 'ぉ': 'o',
+  'ゃ': 'ya', 'ゅ': 'yu', 'ょ': 'yo', 'ゎ': 'wa',
 
   // Basic Katakana
   'ア': 'a', 'イ': 'i', 'ウ': 'u', 'エ': 'e', 'オ': 'o',
@@ -102,6 +121,9 @@ const KANA_MAP: Record<string, string> = {
   'バ': 'ba', 'ビ': 'bi', 'ブ': 'bu', 'ベ': 'be', 'ボ': 'bo',
   'パ': 'pa', 'ピ': 'pi', 'プ': 'pu', 'ペ': 'pe', 'ポ': 'po',
   'ヴ': 'vu', 'ー': '-',
+  // Standalone small Katakana
+  'ァ': 'a', 'ィ': 'i', 'ゥ': 'u', 'ェ': 'e', 'ォ': 'o',
+  'ャ': 'ya', 'ュ': 'yu', 'ョ': 'yo', 'ヮ': 'wa',
 };
 
 // --- Japanese Kanji Compounds & Common Music Lyric Phrases ---
@@ -215,6 +237,7 @@ const KANJI_COMPOUNDS: [string, string][] = [
   ['近々', 'chikajika'], ['散々', 'sanzan'], ['長々', 'naganaga'],
 
   // Common Noun & Multi-Kanji Compounds
+  ['部屋', 'heya'],
   ['何気ない', 'nanigenai'], ['何気なく', 'nanigenaku'],
   ['ありがとう', 'arigatou'], ['さようなら', 'sayounara'], ['さよなら', 'sayonara'],
   ['大丈夫', 'daijoubu'], ['一番', 'ichiban'], ['世界', 'sekai'],
@@ -277,7 +300,7 @@ const SINGLE_KANJI_MAP: Record<string, string> = {
   '優': 'yasa', '信': 'shin', '嘘': 'uso', '祈': 'ino', '誓': 'chika', '迷': 'mayo',
   '泣': 'na', '笑': 'wara', '叫': 'sake', '描': 'ega',
   '落': 'ochi', '探': 'saga', '色': 'iro', '時': 'toki', '年': 'toshi', '友': 'tomo',
-  '人': 'hito', '男': 'otoko', '女': 'onna', '子': 'ko', '家': 'ie', '部屋': 'heya',
+  '人': 'hito', '男': 'otoko', '女': 'onna', '子': 'ko', '家': 'ie',
   '繋': 'tsuna', '彷': 'samayo', '徨': 'samayo', '壊': 'kowa', '奪': 'uba', '導': 'michibi',
   '紡': 'tsumu', '霞': 'kasumi', '痕': 'ato', '憐': 'awa', '眩': 'mabu', '儚': 'hakana',
   '好': 'suki', '幸': 'shiawase', '切': 'setsu', '本': 'hon', '気': 'ki', '天': 'ten',
@@ -292,28 +315,34 @@ const CYRILLIC_MAP: Record<string, string> = {
   'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
   'ф': 'f', 'х': 'kh', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'shch',
   'ъ': '', 'ы': 'y', 'ь': "'", 'э': 'e', 'ю': 'yu', 'я': 'ya',
+  'є': 'ye', 'і': 'i', 'ї': 'yi', 'ґ': 'g',
   'А': 'A', 'Б': 'B', 'В': 'V', 'Г': 'G', 'Д': 'D', 'Е': 'E', 'Ё': 'Yo',
   'Ж': 'Zh', 'З': 'Z', 'И': 'I', 'Й': 'Y', 'К': 'K', 'Л': 'L', 'М': 'M',
-  'Н': 'N', 'О': 'O', 'Р': 'R', 'P': 'R', 'С': 'S', 'Т': 'T', 'У': 'U', 'Ф': 'F',
-  'Х': 'Kh', 'Ц': 'Ts', 'Ч': 'Ch', 'Ш': 'Sh', 'Щ': 'Shch', 'Ъ': '', 'Ы': 'Y',
-  'Ь': "'", 'Э': 'E', 'Ю': 'Yu', 'Я': 'Ya',
+  'Н': 'N', 'О': 'O', 'П': 'P', 'Р': 'R', 'С': 'S', 'Т': 'T', 'У': 'U',
+  'Ф': 'F', 'Х': 'Kh', 'Ц': 'Ts', 'Ч': 'Ch', 'Ш': 'Sh', 'Щ': 'Shch',
+  'Ъ': '', 'Ы': 'Y', 'Ь': "'", 'Э': 'E', 'Ю': 'Yu', 'Я': 'Ya',
+  'Є': 'Ye', 'І': 'I', 'Ї': 'Yi', 'Ґ': 'G',
 };
 
 // --- 4. Arabic to Latin Mapping ---
 const ARABIC_MAP: Record<string, string> = {
   'ا': 'a', 'أ': 'a', 'إ': 'i', 'آ': 'aa', 'ب': 'b', 'ت': 't', 'ث': 'th',
   'ج': 'j', 'ح': 'h', 'خ': 'kh', 'د': 'd', 'ذ': 'dh', 'ر': 'r', 'ز': 'z',
-  'س': 's', 'sh': 'sh', 'ص': 's', 'ض': 'd', 'ط': 't', 'ظ': 'z', 'ع': "'a",
+  'س': 's', 'ش': 'sh', 'ص': 's', 'ض': 'd', 'ط': 't', 'ظ': 'z', 'ع': "'a",
   'غ': 'gh', 'ف': 'f', 'ق': 'q', 'ك': 'k', 'ل': 'l', 'م': 'm', 'ن': 'n',
-  'ه': 'h', 'و': 'w', 'ي': 'y', 'ى': 'a', 'ة': 'h', 'ء': "'",
+  'ه': 'h', 'و': 'w', 'ي': 'y', 'ى': 'a', 'ة': 'h', 'ء': "'", 'ئ': "'", 'ؤ': "'",
 };
 
+const ARABIC_DIACRITIC_RE = /[\u064B-\u065F\u0670]/;
+
 /**
- * Checks whether text contains non-Latin scripts (Japanese, Korean, Chinese, Arabic, Cyrillic)
+ * Checks whether text contains non-Latin scripts (Japanese, Korean, CJK, Arabic, Cyrillic)
  */
 export function hasNonLatinScript(text: string): boolean {
   if (!text) return false;
-  return /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0600-\u06FF\u0400-\u04FF]/.test(text);
+  return /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u3131-\u318E\u0600-\u06FF\u0400-\u04FF]/.test(
+    text
+  );
 }
 
 /**
@@ -333,14 +362,7 @@ export function transliterateText(text: string): string {
     }
   }
 
-  // 2. Replace Kana digraphs (2 chars)
-  for (const [digraph, romaji] of Object.entries(KANA_MAP)) {
-    if (digraph.length > 1 && result.includes(digraph)) {
-      result = result.split(digraph).join(romaji);
-    }
-  }
-
-  // 3. Process character by character with dynamic sokuon & repetition mark
+  // 2. Single-pass character/digraph traversal so sokuon (っ/ッ) sees intact kana & digraphs
   const chars = Array.from(result);
   const converted: string[] = [];
   let prevRomaji = '';
@@ -349,9 +371,17 @@ export function transliterateText(text: string): string {
     const ch = chars[i];
     const code = ch.charCodeAt(0);
 
-    // Hangul (Korean)
+    // Hangul Syllables (Korean)
     if (code >= HANGUL_START && code <= HANGUL_END) {
       const rom = transliterateHangul(ch);
+      converted.push(rom);
+      prevRomaji = rom;
+      continue;
+    }
+
+    // Hangul Compatibility Jamo (ㅋㅋㅋ, ㅠㅠ, ㅎㅎ)
+    if (HANGUL_COMPAT_JAMO[ch] !== undefined) {
+      const rom = HANGUL_COMPAT_JAMO[ch];
       converted.push(rom);
       prevRomaji = rom;
       continue;
@@ -367,12 +397,21 @@ export function transliterateText(text: string): string {
 
     // Dynamic Sokuon (っ / ッ)
     if (ch === 'っ' || ch === 'ッ') {
-      const nextTwo = chars.slice(i + 1, i + 3).join('');
-      const nextOne = chars[i + 1] || '';
-      const nextRom = KANA_MAP[nextTwo] || KANA_MAP[nextOne] || SINGLE_KANJI_MAP[nextOne] || ALL_KANJI_MAP[nextOne] || '';
+      let nextIdx = i + 1;
+      while (nextIdx < chars.length && chars[nextIdx] === ' ') {
+        nextIdx++;
+      }
+      const nextTwo = chars.slice(nextIdx, nextIdx + 2).join('');
+      const nextOne = chars[nextIdx] || '';
+      const nextRom =
+        KANA_MAP[nextTwo] ||
+        KANA_MAP[nextOne] ||
+        SINGLE_KANJI_MAP[nextOne] ||
+        ALL_KANJI_MAP[nextOne] ||
+        (/^[a-zA-Z]$/.test(nextOne) ? nextOne : '');
+
       if (nextRom) {
-        const trimmed = nextRom.trim();
-        const firstLetter = trimmed[0]?.toLowerCase() || 't';
+        const firstLetter = nextRom.trim()[0]?.toLowerCase() || 't';
         if (firstLetter === 'c') {
           converted.push('t');
         } else if (/[a-z]/i.test(firstLetter)) {
@@ -386,6 +425,18 @@ export function transliterateText(text: string): string {
       continue;
     }
 
+    // 2-character Kana Digraph (checked before single-char KANA_MAP)
+    if (i + 1 < chars.length) {
+      const twoChars = ch + chars[i + 1];
+      if (KANA_MAP[twoChars]) {
+        const rom = KANA_MAP[twoChars];
+        converted.push(rom);
+        prevRomaji = rom;
+        i++;
+        continue;
+      }
+    }
+
     // Curated Single Kanji (Lyric Priority)
     if (SINGLE_KANJI_MAP[ch]) {
       const rom = SINGLE_KANJI_MAP[ch];
@@ -394,7 +445,7 @@ export function transliterateText(text: string): string {
       continue;
     }
 
-    // Universal Joyo & Jinmeiyo Kanji Fallback (3,116 kanji)
+    // Universal Joyo & Jinmeiyo Kanji Fallback
     if (ALL_KANJI_MAP[ch]) {
       const rom = ALL_KANJI_MAP[ch];
       converted.push(` ${rom} `);
@@ -402,7 +453,7 @@ export function transliterateText(text: string): string {
       continue;
     }
 
-    // Japanese Kana
+    // Single Japanese Kana
     if (KANA_MAP[ch]) {
       const rom = KANA_MAP[ch];
       converted.push(rom);
@@ -411,14 +462,27 @@ export function transliterateText(text: string): string {
     }
 
     // Cyrillic
-    if (CYRILLIC_MAP[ch]) {
+    if (CYRILLIC_MAP[ch] !== undefined) {
       converted.push(CYRILLIC_MAP[ch]);
       prevRomaji = '';
       continue;
     }
 
+    // Arabic ligature لا
+    if (ch === 'ل' && chars[i + 1] === 'ا') {
+      converted.push('la');
+      prevRomaji = '';
+      i++;
+      continue;
+    }
+
+    // Strip Arabic vowel diacritics cleanly
+    if (ARABIC_DIACRITIC_RE.test(ch)) {
+      continue;
+    }
+
     // Arabic
-    if (ARABIC_MAP[ch]) {
+    if (ARABIC_MAP[ch] !== undefined) {
       converted.push(ARABIC_MAP[ch]);
       prevRomaji = '';
       continue;

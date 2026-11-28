@@ -10,7 +10,29 @@
     background-color: transparent !important;
     user-select: none;
     -webkit-user-select: none;
+    scrollbar-width: none;
   }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+@keyframes aether-marquee {
+  0%, 15% {
+    transform: translateX(0%);
+  }
+  85%, 100% {
+    transform: translateX(-45%);
+  }
+}
+
+.animate-aether-marquee {
+  display: inline-block;
+  animation: aether-marquee 9s linear infinite alternate;
 }
 
 /* Custom scrollbar for lyrics view */

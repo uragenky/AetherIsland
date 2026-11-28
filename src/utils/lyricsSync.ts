@@ -1,5 +1,5 @@
-import { LyricsData } from '../types';
-import { hasNonLatinScript, transliterateText } from './transliterate';
+import type { LyricsData } from '../types/index.ts';
+import { hasNonLatinScript, transliterateText } from './transliterate.ts';
 
 export interface ProcessedLyricLine {
   time_ms: number;
@@ -15,11 +15,12 @@ export function buildProcessedLines(lyricsData: LyricsData | null): ProcessedLyr
   }
 
   return lyricsData.parsed_lines.map((line) => {
-    const isNonLatin = hasNonLatinScript(line.text);
+    const trimmed = line.text.trim();
+    const isNonLatin = trimmed.length > 0 && hasNonLatinScript(trimmed);
     return {
       time_ms: line.time_ms,
-      text: line.text,
-      romanized: isNonLatin ? transliterateText(line.text) : null,
+      text: trimmed,
+      romanized: isNonLatin ? transliterateText(trimmed) : null,
     };
   });
 }

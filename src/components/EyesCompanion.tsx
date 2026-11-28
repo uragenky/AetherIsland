@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'framer-motion';
-import { EyeMood } from '../types';
+import { listen } from '@tauri-apps/api/event';
+import { DesktopActivity, EyeMood } from '../types';
 
 interface EyesCompanionProps {
   mood?: EyeMood;
@@ -27,21 +28,36 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
   const [isBlinking, setIsBlinking] = useState(false);
   const [mouseOffset, setMouseOffset] = useState({ x: 0, y: 0 });
 
-  // Charging transition flash (⚡ ⚡ for 2 seconds on plugin)
+  // Charging transition flash (⚡ ⚡ for 2.2s on AC plug-in)
   const [chargingFlash, setChargingFlash] = useState(false);
   const prevChargingRef = useRef(isCharging);
+  const chargingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!prevChargingRef.current && isCharging) {
-      setChargingFlash(true);
-      const timer = setTimeout(() => setChargingFlash(false), 2200);
-      return () => clearTimeout(timer);
-    }
+    const wasCharging = prevChargingRef.current;
     prevChargingRef.current = isCharging;
+
+    if (!wasCharging && isCharging) {
+      setChargingFlash(true);
+      if (chargingTimerRef.current) {
+        clearTimeout(chargingTimerRef.current);
+      }
+      chargingTimerRef.current = setTimeout(() => {
+        setChargingFlash(false);
+        chargingTimerRef.current = null;
+      }, 2200);
+    }
   }, [isCharging]);
+
+  useEffect(() => {
+    return () => {
+      if (chargingTimerRef.current) clearTimeout(chargingTimerRef.current);
+    };
+  }, []);
 
   // Petting / Scratching interaction (^ ^)
   const [pettingHappy, setPettingHappy] = useState(false);
+  const pettingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pettingStrokesRef = useRef<{ count: number; lastX: number; lastDir: number; lastTime: number }>({
     count: 0,
     lastX: 0,
@@ -64,7 +80,11 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
         state.count++;
         if (state.count >= 3) {
           setPettingHappy(true);
-          setTimeout(() => setPettingHappy(false), 1400);
+          if (pettingTimerRef.current) clearTimeout(pettingTimerRef.current);
+          pettingTimerRef.current = setTimeout(() => {
+            setPettingHappy(false);
+            pettingTimerRef.current = null;
+          }, 1400);
           state.count = 0;
           state.lastDir = 0;
         }
@@ -75,35 +95,82 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
     }
   };
 
-  // Deep sleep after 3 minutes of total user inactivity (idle & no music)
+  // Deep sleep after 3 minutes of total OS inactivity (and no music)
   const [isDeepSleeping, setIsDeepSleeping] = useState(false);
+  const hasDesktopSensorRef = useRef(false);
 
   useEffect(() => {
     let sleepTimeout: ReturnType<typeof setTimeout>;
 
-    const resetSleepTimer = () => {
+    const resetLocalSleepTimer = () => {
+      if (hasDesktopSensorRef.current) return;
       setIsDeepSleeping(false);
       clearTimeout(sleepTimeout);
       if (!isMusicPlaying) {
         sleepTimeout = setTimeout(() => {
           setIsDeepSleeping(true);
-        }, 180000); // 3 minutes
+        }, 180000);
       }
     };
 
-    resetSleepTimer();
+    resetLocalSleepTimer();
 
-    window.addEventListener('mousemove', resetSleepTimer);
-    window.addEventListener('keydown', resetSleepTimer);
-    window.addEventListener('pointerdown', resetSleepTimer);
+    window.addEventListener('mousemove', resetLocalSleepTimer);
+    window.addEventListener('keydown', resetLocalSleepTimer);
+    window.addEventListener('pointerdown', resetLocalSleepTimer);
 
     return () => {
       clearTimeout(sleepTimeout);
-      window.removeEventListener('mousemove', resetSleepTimer);
-      window.removeEventListener('keydown', resetSleepTimer);
-      window.removeEventListener('pointerdown', resetSleepTimer);
+      window.removeEventListener('mousemove', resetLocalSleepTimer);
+      window.removeEventListener('keydown', resetLocalSleepTimer);
+      window.removeEventListener('pointerdown', resetLocalSleepTimer);
     };
   }, [isMusicPlaying]);
+
+  // Global desktop cursor look-at & OS idle listener (Windows Win32 sensor)
+  useEffect(() => {
+    const unlisten = listen<DesktopActivity>('desktop-activity', (event) => {
+      hasDesktopSensorRef.current = true;
+      const act = event.payload;
+      const centerX = act.win_x + act.win_w / 2;
+      const centerY = act.win_y + act.win_h / 2;
+      const dx = (act.cursor_x - centerX) / 360;
+      const dy = (act.cursor_y - centerY) / 280;
+
+      setMouseOffset({
+        x: Math.max(-2.5, Math.min(2.5, dx * 2.5)),
+        y: Math.max(-2, Math.min(2, dy * 2)),
+      });
+
+      if (!isMusicPlaying && act.idle_ms >= 180_000) {
+        setIsDeepSleeping(true);
+      } else {
+        setIsDeepSleeping(false);
+      }
+    });
+
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, [isMusicPlaying]);
+
+  // Fallback local parallax mouse look-at tracking when running without OS sensor
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (hasDesktopSensorRef.current) return;
+      const centerX = window.innerWidth / 2;
+      const centerY = window.innerHeight / 2;
+      const dx = (e.clientX - centerX) / (window.innerWidth / 2 || 1);
+      const dy = (e.clientY - centerY) / (window.innerHeight / 2 || 1);
+      setMouseOffset({
+        x: Math.max(-2.5, Math.min(2.5, dx * 2.5)),
+        y: Math.max(-2, Math.min(2, dy * 2)),
+      });
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    return () => window.removeEventListener('mousemove', handleMouseMove);
+  }, []);
 
   // Determine current effective mood
   const currentMood: EyeMood = useMemo(() => {
@@ -117,62 +184,96 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
     return externalMood;
   }, [isDragging, chargingFlash, internalWink, pettingHappy, cpuUsage, isMusicPlaying, isDeepSleeping, externalMood]);
 
-  // Natural intermittent blinking (suppressed during dizzy, wink, or sleep)
+  // Natural intermittent blinking with clean cancellation
   useEffect(() => {
-    if (currentMood === 'sleepy' || currentMood === 'dizzy' || currentMood === 'charging') {
+    if (
+      currentMood === 'sleepy' ||
+      currentMood === 'dizzy' ||
+      currentMood === 'charging' ||
+      currentMood === 'wink' ||
+      currentMood === 'happy' ||
+      currentMood === 'groove'
+    ) {
+      setIsBlinking(false);
       return;
     }
 
-    let timeoutId: ReturnType<typeof setTimeout>;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    let cancelled = false;
+
+    const addTimer = (fn: () => void, ms: number) => {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        if (!cancelled) fn();
+      }, ms);
+      timers.add(id);
+    };
+
     const scheduleBlink = () => {
       setIsBlinking(true);
-      setTimeout(() => {
+      addTimer(() => {
         setIsBlinking(false);
-        // Double blink chance (25%)
         if (Math.random() < 0.25) {
-          setTimeout(() => {
+          addTimer(() => {
             setIsBlinking(true);
-            setTimeout(() => {
+            addTimer(() => {
               setIsBlinking(false);
-              timeoutId = setTimeout(scheduleBlink, 3000 + Math.random() * 4000);
+              addTimer(scheduleBlink, 3000 + Math.random() * 4000);
             }, 120);
           }, 150);
         } else {
-          timeoutId = setTimeout(scheduleBlink, 3000 + Math.random() * 4500);
+          addTimer(scheduleBlink, 3000 + Math.random() * 4500);
         }
       }, 160);
     };
 
-    timeoutId = setTimeout(scheduleBlink, 2000);
-    return () => clearTimeout(timeoutId);
+    addTimer(scheduleBlink, 2000);
+
+    return () => {
+      cancelled = true;
+      timers.forEach((id) => clearTimeout(id));
+      timers.clear();
+      setIsBlinking(false);
+    };
   }, [currentMood]);
 
-  // Parallax mouse look-at tracking
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const centerX = window.innerWidth / 2;
-      const centerY = 30;
-      const dx = (e.clientX - centerX) / (window.innerWidth / 2 || 1);
-      const dy = (e.clientY - centerY) / 300;
-      setMouseOffset({
-        x: Math.max(-2.5, Math.min(2.5, dx * 2.5)),
-        y: Math.max(-2, Math.min(2, dy * 2)),
-      });
-    };
+  const winkDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const winkResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    window.addEventListener('mousemove', handleMouseMove);
-    return () => window.removeEventListener('mousemove', handleMouseMove);
+  useEffect(() => {
+    return () => {
+      if (pettingTimerRef.current) clearTimeout(pettingTimerRef.current);
+      if (winkDelayTimerRef.current) clearTimeout(winkDelayTimerRef.current);
+      if (winkResetTimerRef.current) clearTimeout(winkResetTimerRef.current);
+    };
   }, []);
 
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation();
-    setInternalWink(true);
-    setTimeout(() => setInternalWink(false), 900);
-    onClick?.();
+    if (winkDelayTimerRef.current) clearTimeout(winkDelayTimerRef.current);
+    winkDelayTimerRef.current = setTimeout(() => {
+      winkDelayTimerRef.current = null;
+      setInternalWink(true);
+      if (winkResetTimerRef.current) clearTimeout(winkResetTimerRef.current);
+      winkResetTimerRef.current = setTimeout(() => {
+        setInternalWink(false);
+        winkResetTimerRef.current = null;
+      }, 900);
+      onClick?.();
+    }, 180);
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (winkDelayTimerRef.current) {
+      clearTimeout(winkDelayTimerRef.current);
+      winkDelayTimerRef.current = null;
+    }
+    if (winkResetTimerRef.current) {
+      clearTimeout(winkResetTimerRef.current);
+      winkResetTimerRef.current = null;
+    }
+    setInternalWink(false);
     onDoubleClick?.();
   };
 
@@ -181,16 +282,16 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
   // Dynamic glow color based on system health, charging, & music
   const eyeColor =
     currentMood === 'stress'
-      ? '#FB7185' // soft rose/coral
+      ? '#FB7185'
       : currentMood === 'charging'
-      ? '#FACC15' // vibrant electric amber-yellow
+      ? '#FACC15'
       : isMusicPlaying
-      ? '#38BDF8' // electric sky blue
+      ? '#38BDF8'
       : currentMood === 'happy'
-      ? '#34D399' // mint emerald
+      ? '#34D399'
       : currentMood === 'dizzy'
-      ? '#A78BFA' // purple lilac
-      : '#E0F2FE'; // crisp soft ice-white
+      ? '#A78BFA'
+      : '#E0F2FE';
 
   const glowStyle =
     currentMood === 'stress'
@@ -211,7 +312,7 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
       onDoubleClick={handleDoubleClick}
       onPointerMove={handlePointerMoveOverEyes}
       className="relative flex items-center justify-center gap-2 cursor-pointer py-0.5 px-1 rounded-full select-none hover:opacity-90 transition-opacity"
-      title="Aether Companion (Click to wink, stroke to pet, double-click to toggle stats)"
+      title="Aether Companion (Click to wink, stroke to pet, double-click to toggle)"
       style={{
         display: 'flex',
         flexDirection: 'row',
@@ -270,7 +371,6 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
       >
         <svg width="16" height="18" viewBox="0 0 16 18" className="overflow-visible">
           {currentMood === 'dizzy' ? (
-            // Spinning swirl spiral
             <path
               d="M 8 9 C 7 8 7 6.5 8 5.5 C 9.5 4 12 5 12.5 7.5 C 13 10.5 10 13 7 12.5 C 4 12 2.5 9 3.5 6 C 4.5 2.5 9 1 12.5 2.5"
               fill="none"
@@ -279,13 +379,8 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
               strokeLinecap="round"
             />
           ) : currentMood === 'charging' ? (
-            // Electric lightning bolt
-            <path
-              d="M 9 1 L 4 9 L 8.5 9 L 7 17 L 13 8 L 8.5 8 Z"
-              fill={eyeColor}
-            />
+            <path d="M 9 1 L 4 9 L 8.5 9 L 7 17 L 13 8 L 8.5 8 Z" fill={eyeColor} />
           ) : currentMood === 'happy' ? (
-            // Joyful pet squint (^ ^)
             <path
               d="M 2 11 Q 8 4 14 11"
               fill="none"
@@ -294,7 +389,6 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
               strokeLinecap="round"
             />
           ) : currentMood === 'groove' ? (
-            // Curved joyful crescent
             <path
               d="M 2 11 Q 8 3 14 11"
               fill="none"
@@ -303,7 +397,6 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
               strokeLinecap="round"
             />
           ) : currentMood === 'sleepy' ? (
-            // Relaxed resting slit
             <line
               x1="2"
               y1="9"
@@ -314,13 +407,12 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
               strokeLinecap="round"
             />
           ) : (
-            // Sleek OLED Capsule Eye with smooth blinking
             <rect
               x="2"
-              y={isBlinking ? "8" : "2"}
+              y={isBlinking ? '8' : '2'}
               width="12"
-              height={isBlinking ? "2" : "14"}
-              rx={isBlinking ? "1" : "5.5"}
+              height={isBlinking ? '2' : '14'}
+              rx={isBlinking ? '1' : '5.5'}
               fill={eyeColor}
               className="transition-all duration-100 ease-out"
             />
@@ -366,7 +458,6 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
       >
         <svg width="16" height="18" viewBox="0 0 16 18" className="overflow-visible">
           {currentMood === 'wink' ? (
-            // Playful wink arc
             <path
               d="M 2 10 Q 8 15 14 10"
               fill="none"
@@ -375,7 +466,6 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
               strokeLinecap="round"
             />
           ) : currentMood === 'dizzy' ? (
-            // Spinning swirl spiral
             <path
               d="M 8 9 C 7 8 7 6.5 8 5.5 C 9.5 4 12 5 12.5 7.5 C 13 10.5 10 13 7 12.5 C 4 12 2.5 9 3.5 6 C 4.5 2.5 9 1 12.5 2.5"
               fill="none"
@@ -384,13 +474,8 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
               strokeLinecap="round"
             />
           ) : currentMood === 'charging' ? (
-            // Electric lightning bolt
-            <path
-              d="M 9 1 L 4 9 L 8.5 9 L 7 17 L 13 8 L 8.5 8 Z"
-              fill={eyeColor}
-            />
+            <path d="M 9 1 L 4 9 L 8.5 9 L 7 17 L 13 8 L 8.5 8 Z" fill={eyeColor} />
           ) : currentMood === 'happy' ? (
-            // Joyful pet squint (^ ^)
             <path
               d="M 2 11 Q 8 4 14 11"
               fill="none"
@@ -399,7 +484,6 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
               strokeLinecap="round"
             />
           ) : currentMood === 'groove' ? (
-            // Curved joyful crescent
             <path
               d="M 2 11 Q 8 3 14 11"
               fill="none"
@@ -408,7 +492,6 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
               strokeLinecap="round"
             />
           ) : currentMood === 'sleepy' ? (
-            // Relaxed resting slit
             <line
               x1="2"
               y1="9"
@@ -419,13 +502,12 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
               strokeLinecap="round"
             />
           ) : (
-            // Sleek OLED Capsule Eye
             <rect
               x="2"
-              y={isBlinking ? "8" : "2"}
+              y={isBlinking ? '8' : '2'}
               width="12"
-              height={isBlinking ? "2" : "14"}
-              rx={isBlinking ? "1" : "5.5"}
+              height={isBlinking ? '2' : '14'}
+              rx={isBlinking ? '1' : '5.5'}
               fill={eyeColor}
               className="transition-all duration-100 ease-out"
             />
@@ -435,4 +517,3 @@ export const EyesCompanion: React.FC<EyesCompanionProps> = ({
     </div>
   );
 };
-

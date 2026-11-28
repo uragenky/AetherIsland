@@ -2,19 +2,30 @@ import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { DynamicIsland } from './components/DynamicIsland';
-import { SystemMetrics, MediaSessionInfo, LyricsData } from './types';
+import {
+  SystemMetrics,
+  MetricsHistory,
+  MediaSessionInfo,
+  LyricsData,
+} from './types';
 
 export function App() {
   const [metrics, setMetrics] = useState<SystemMetrics>({
-    cpu_usage: 12.5,
-    ram_used_bytes: 8589934592,
-    ram_total_bytes: 17179869184,
-    ram_percentage: 50.0,
-    gpu_usage: 18.0,
-    battery_percentage: 88,
-    is_charging: true,
-    net_download_kbps: 420.0,
-    net_upload_kbps: 58.0,
+    cpu_usage: 0,
+    ram_used_bytes: 0,
+    ram_total_bytes: 0,
+    ram_percentage: 0,
+    gpu_usage: null,
+    battery_percentage: null,
+    is_charging: false,
+    net_download_kbps: 0,
+    net_upload_kbps: 0,
+  });
+
+  const [metricsHistory, setMetricsHistory] = useState<MetricsHistory>({
+    cpu: [],
+    ram: [],
+    gpu: [],
   });
 
   const [media, setMedia] = useState<MediaSessionInfo>({
@@ -26,26 +37,39 @@ export function App() {
     is_playing: false,
     position_ms: 0,
     duration_ms: 0,
+    can_seek: false,
   });
 
   const [lyricsData, setLyricsData] = useState<LyricsData | null>(null);
   const [isLyricsLoading, setIsLyricsLoading] = useState(false);
   const lastTrackKey = useRef<string>('');
+  const lastFetchedDurSecs = useRef<number | undefined>(undefined);
+  const lastExplicitSeekAtRef = useRef<number>(0);
+
+  const pushMetricsSample = (m: SystemMetrics) => {
+    setMetrics(m);
+    setMetricsHistory((prev) => ({
+      cpu: [...prev.cpu.slice(-11), m.cpu_usage],
+      ram: [...prev.ram.slice(-11), m.ram_percentage],
+      gpu:
+        m.gpu_usage !== undefined && m.gpu_usage !== null
+          ? [...prev.gpu.slice(-11), m.gpu_usage]
+          : prev.gpu,
+    }));
+  };
 
   // Initial fetch and Tauri event listeners
   useEffect(() => {
-    // Initial calls
     invoke<SystemMetrics>('get_system_metrics')
-      .then((m) => setMetrics(m))
+      .then(pushMetricsSample)
       .catch(() => {});
 
     invoke<MediaSessionInfo>('get_media_info')
       .then((m) => setMedia(m))
       .catch(() => {});
 
-    // Listen to real-time events emitted by Rust workers
     const unlistenMetrics = listen<SystemMetrics>('system-metrics', (event) => {
-      setMetrics(event.payload);
+      pushMetricsSample(event.payload);
     });
 
     const unlistenMedia = listen<MediaSessionInfo>('media-status', (event) => {
@@ -53,15 +77,13 @@ export function App() {
         const incoming = event.payload;
         const sameTrack = incoming.title === prev.title && incoming.artist === prev.artist;
 
-        // If track changed, never leak previous track's duration or position
-        if (!sameTrack) {
+        if (!sameTrack || !incoming.has_media) {
           return incoming;
         }
 
-        // If same track is actively playing, gently blend drift and prevent micro-jitter rubberbanding
-        if (incoming.is_playing && prev.position_ms > 500) {
+        const recentSeek = performance.now() - lastExplicitSeekAtRef.current < 1000;
+        if (!recentSeek && incoming.is_playing && prev.is_playing && prev.position_ms > 500) {
           const drift = Math.abs(incoming.position_ms - prev.position_ms);
-          // If drift is small (< 850ms) and NOT seeking to beginning, preserve local smooth micro-clock
           if (drift < 850 && incoming.position_ms > 0) {
             return {
               ...incoming,
@@ -70,6 +92,7 @@ export function App() {
             };
           }
         }
+
         return {
           ...incoming,
           duration_ms: incoming.duration_ms > 0 ? incoming.duration_ms : prev.duration_ms,
@@ -83,17 +106,35 @@ export function App() {
     };
   }, []);
 
-  // Fetch lyrics whenever track changes
+  // Fetch lyrics whenever track changes (or duration arrives after initial metadata)
   useEffect(() => {
-    if (!media.title) return;
+    if (!media.has_media || !media.title) {
+      lastTrackKey.current = '';
+      lastFetchedDurSecs.current = undefined;
+      setLyricsData(null);
+      setIsLyricsLoading(false);
+      return;
+    }
+
     const currentKey = `${media.artist}::${media.title}`;
-    if (lastTrackKey.current === currentKey) return;
-    lastTrackKey.current = currentKey;
-
-    setIsLyricsLoading(true);
     const durationSecs = media.duration_ms > 0 ? Math.floor(media.duration_ms / 1000) : undefined;
+    const isSameTrack = lastTrackKey.current === currentKey;
 
-    // Check if user previously selected a custom lyric ID for this track
+    // Allow one retry if track originally lacked duration and synced lyrics weren't found yet
+    const shouldRetryWithDuration =
+      isSameTrack &&
+      lastFetchedDurSecs.current === undefined &&
+      durationSecs !== undefined &&
+      (!lyricsData || lyricsData.parsed_lines.length === 0);
+
+    if (isSameTrack && !shouldRetryWithDuration) {
+      return;
+    }
+
+    lastTrackKey.current = currentKey;
+    lastFetchedDurSecs.current = durationSecs;
+    setIsLyricsLoading(true);
+
     const artistClean = (media.artist || '').trim().toLowerCase();
     const titleClean = (media.title || '').trim().toLowerCase();
     const prefKey = `custom_lyrics_${artistClean}_${titleClean}`;
@@ -122,7 +163,6 @@ export function App() {
       .then((data) => {
         if (lastTrackKey.current !== currentKey) return;
         setLyricsData(data);
-        // Only fallback to LRCLIB duration if player provided duration is missing
         if (data.duration_ms && data.duration_ms > 0) {
           setMedia((prev) => ({
             ...prev,
@@ -132,7 +172,6 @@ export function App() {
       })
       .catch(() => {
         if (lastTrackKey.current !== currentKey) return;
-        // Fallback or empty lyrics state
         setLyricsData({
           title: media.title,
           artist: media.artist,
@@ -146,7 +185,7 @@ export function App() {
           setIsLyricsLoading(false);
         }
       });
-  }, [media.title, media.artist, media.duration_ms]);
+  }, [media.has_media, media.title, media.artist, media.duration_ms]);
 
   // High-precision local micro-clock (100ms delta based on performance.now)
   useEffect(() => {
@@ -181,6 +220,7 @@ export function App() {
   };
 
   const handleNext = async () => {
+    lastExplicitSeekAtRef.current = performance.now();
     try {
       const updated = await invoke<MediaSessionInfo>('media_skip_next');
       setMedia(updated);
@@ -188,6 +228,7 @@ export function App() {
   };
 
   const handlePrev = async () => {
+    lastExplicitSeekAtRef.current = performance.now();
     try {
       const updated = await invoke<MediaSessionInfo>('media_skip_previous');
       setMedia(updated);
@@ -195,6 +236,7 @@ export function App() {
   };
 
   const handleSeek = async (positionMs: number) => {
+    lastExplicitSeekAtRef.current = performance.now();
     try {
       const updated = await invoke<MediaSessionInfo>('media_seek', { positionMs });
       setMedia(updated);
@@ -207,6 +249,7 @@ export function App() {
     <main className="w-screen h-screen bg-transparent overflow-hidden">
       <DynamicIsland
         metrics={metrics}
+        metricsHistory={metricsHistory}
         media={media}
         lyricsData={lyricsData}
         isLyricsLoading={isLyricsLoading}

@@ -1,6 +1,6 @@
 # AetherIsland (Windows Dynamic Island & Emoticon Companion)
 
-An ultra-lightweight, high-performance Dynamic Island utility for Windows with an expressive eye companion, hardware telemetry monitor, universal media playback controls, and auto-synchronized lyrics.
+An ultra-lightweight, high-performance Dynamic Island utility primarily built for Windows 10/11 (with cross-platform Linux build support) featuring an expressive eye companion, hardware telemetry monitor, universal media playback controls, Ghost Mode transparency, and auto-synchronized lyrics.
 
 ---
 
@@ -9,60 +9,45 @@ An ultra-lightweight, high-performance Dynamic Island utility for Windows with a
 1. **Eyes Companion Emoticon (Desktop Pet Companion)**
    - Vektor mata ekspresif berbasis SVG tanpa bloat.
    - Kedipan mata natural (*random natural blinking*).
-   - Melirik mengikuti pergerakan kursor mouse (*cursor look-at tracking*).
+   - Melirik mengikuti pergerakan kursor mouse di seluruh layar (*global cursor tracking* via Win32 `GetCursorPos`).
    - **Reaksi & Ekspresi Interaktif Dinamis**:
      - **Dizzy Drag Spin**: Mata berputar menjadi spiral anime lucu berwarna ungu lilac saat jendela di-drag dengan kursor.
      - **Petting / Scratching (`^ ^`)**: Mengusap kursor bolak-balik di atas mata memicu ekspresi squint bahagia tersenyum dengan pantulan ceria.
-     - **Electric Charging Flash (`⚡ ⚡`)**: Saat laptop dicolok ke charger, mata menyala menjadi kilatan petir neon kuning amber cerah selama 2 detik.
-     - **Deep Sleep State**: Jika tidak ada pemutaran musik dan kursor idle selama 3 menit, mata tertidur rileks dengan animasi pernapasan halus (*breathing*) dan partikel teks `"z"` kecil melayang ke atas.
-     - Reaksi musik (*music groove bouncing*), stres hardware (*spiral/stressed eyes* saat CPU > 80%), dan kedipan klik (*wink*).
+     - **Electric Charging Flash (`⚡ ⚡`)**: Saat laptop dicolok ke charger, mata menyala menjadi kilatan petir neon kuning amber cerah selama 2,2 detik.
+     - **Deep Sleep State**: Jika tidak ada pemutaran musik dan input OS idle selama 3 menit (`GetLastInputInfo`), mata tertidur rileks dengan animasi pernapasan halus dan partikel `"z"` melayang ke atas.
+     - Reaksi musik (*music groove bouncing*), stres hardware (*stressed eyes* saat CPU > 80%), dan kedipan klik (*wink*).
 
-2. **Liquid Morphing Dynamic Island & Multi-Edge Docking**
+2. **Liquid Morphing Dynamic Island, Ghost Mode & Multi-Edge Docking**
    - Transisi fisik lentur berbasis spring physics (*Framer Motion*).
    - **Multi-Edge Docking & Magnetic Snapping**:
      - Mendukung penempatan di **sisi atas** (*Top Notch*), **sisi bawah layar tepat di atas Windows Taskbar** (*Bottom Dock* via Win32 `GetMonitorInfoW` `rcWork`), maupun **melayang bebas** (*Floating Pill*).
-     - **Tarikan Magnetik Fisik (*True Snapping Pull*)**: Menarik jendela secara otomatis saat dilepas dalam jarak $\le 38\text{px}$ dari tepi atas, tepi bawah/taskbar, sisi kiri (dengan margin rapi $16\text{px}$ untuk pojok kiri bawah), atau sumbu tengah.
-     - **Ekspansi Arah Cerdas**: Saat ukuran membesar di sisi bawah, jendela membesar ke arah atas tanpa keluar layar atau tertutup taskbar. Posisi horizontal (seperti pojok kiri bawah) dipertahankan saat jendela membesar atau mengecil.
-     - Bentuk adaptif: sisi menempel menjadi rata (`0px`), sisi berlawanan melengkung, dengan border yang menyatu alami.
-    - Mode visual adaptif:
-      - **Idle Stats: The Partitioned HUD (Konsep A)**: Menampilkan mata companion di sisi kiri, dibatasi garis partisi vertikal mikro (*hairline divider*) setinggi 14px, dan deretan stats modular di sisi kanan dengan padding simetris yang terhitung presisi (`statsWidth`).
-      - **Safe OLED Inset Ambient Glow**: Pencahayaan ambient glow 100% menggunakan *inner glow* (`box-shadow: inset 0 0 16px ...`) dan border adaptif berwarna, menjamin 0% risiko bug transparansi / clipping kotak persegi pada Windows WebView2 & DWM.
-      - **Smart Taskbar Z-Order Guard**: Island tetap berada di depan Windows Taskbar tanpa looping polling yang membebani DWM, serta dilengkapi proteksi Start Menu otomatis sehingga penekanan tombol Windows tidak menutup Start Menu.
-      - **Compact Media Pill**: Otomatis muncul saat media aktif dilengkapi tombol lirik cepat, kontrol lagu Previous/Play/Pause/Next bernuansa cyan/biru elektrik, serta visualizer audio responsif (menyesuaikan status playback dan tetap tersedia saat lagu di-pause, lalu kolaps otomatis saat player ditutup).
-      - **Expanded Dashboard & Live Synced Lyrics**: Tampilan penuh dengan tab Media dan System.
-    - **Kontrol Cepat Audio & Mouse**:
-      - **Mouse Wheel Volume Scrubber**: Menggulirkan roda mouse (*scroll*) pada island compact langsung mengubah master volume Windows disertai feedback overlay visual.
-      - **Middle-Click Quick Action**: Klik tombol tengah mouse pada island untuk toggle play/pause atau mute instan.
-    - **Native Context Menu (Klik Kanan)**: Klik kanan pada island untuk memunculkan context menu native OS: toggle metrik yang ingin ditampilkan (*Visible Metrics*) dan menu Exit aplikasi.
-    - Penyesuaian ukuran window native OS dinamis untuk mencegah click-blocking pada elemen desktop di bawahnya dengan drag threshold 5px.
+     - **Tarikan Magnetik Fisik**: Menarik jendela secara otomatis saat dilepas dalam jarak $\le 20\text{px}$ dari tepi atas/bawah, $\le 22\text{px}$ dari sisi kiri/kanan (margin $16\text{px}$), atau $\le 30\text{px}$ dari sumbu tengah.
+     - **Ekspansi Arah Cerdas & Tahan DPI**: Saat membesar di sisi bawah, jendela tumbuh ke arah atas secara atomik via `SetWindowPos`, serta otomatis menyesuaikan ulang saat terjadi `WM_DISPLAYCHANGE` atau `WM_DPICHANGED`.
+   - **Ghost / Transparent Mode & Ambient Lyrics**:
+     - Mode transparan click-through pada Windows (tahan `Alt` untuk berinteraksi) dengan tampilan scrim gelap semi-transparan yang tetap terbaca saat diperluas, serta **Ambient Lyrics** satu baris di samping kapsul compact.
+   - **Smart Taskbar Z-Order & Fullscreen Auto-Hide**:
+     - Memeriksa `GW_HWNDPREV` dan visibilitas flyout/Start Menu (`Shell_LightDismissOverlay`), serta otomatis menyembunyikan island saat aplikasi/game fullscreen aktif di monitor yang sama.
+   - **Kontrol Cepat Audio & Context Menu**:
+     - Scroll roda mouse di mode compact untuk mengatur master volume Windows, klik tengah untuk Play/Pause atau Mute, dan klik kanan untuk context menu native OS.
 
 3. **System Resource Monitor & Modular Telemetry**
-    - Pemantauan real-time CPU, RAM, GPU, Suhu, status Baterai & deteksi pengisian daya native Win32.
-    - Kecepatan jaringan download & upload real-time (KB/s & MB/s).
-    - **Actionable Telemetry**: Klik pada kartu CPU atau RAM di dashboard langsung membuka Windows Task Manager bawaan (`taskmgr.exe`).
-    - **Real-Time Mini Sparklines**: Grafik garis tren riwayat penggunaan CPU, RAM, dan GPU 12 titik data terakhir terintegrasi langsung di setiap kartu metrik.
-    - Fleksibilitas memilih metrik aktif via toggle chips di System Dashboard atau native context menu.
-    - Polling asinkron hemat daya via crate `sysinfo` di Rust backend (< 1% CPU overhead).
+   - Pemantauan real-time CPU & RAM (`sysinfo`), GPU via Windows PDH (`\GPU Engine(*)\Utilization Percentage`, dengan fallback `N/A`), status Baterai & AC via Win32 `GetSystemPowerStatus`, serta bandwidth download/upload real-time.
+   - **Actionable Telemetry**: Klik kartu CPU atau RAM untuk membuka Windows Task Manager (`taskmgr.exe`).
+   - **Persistent Mini Sparklines**: Grafik garis tren 12 titik terakhir tersimpan konsisten di `App.tsx` meski dashboard ditutup/dibuka ulang.
 
 4. **Universal Media Controls (Windows GSMTC)**
-    - Mendukung Spotify, YouTube di browser Chromium/Gecko, Foobar2000, VLC, Apple Music.
-    - Album art display, title marquee, timeline scrubber dengan interpolasi waktu lokal sub-detik real-time, Play/Pause, Next, dan Previous dengan tema visual cyan/biru elektrik.
-    - **Seekbar Anti-Desync Protection**: Memeriksa kapabilitas `IsPlaybackPositionEnabled()` WinRT SMTC; mencegah perubahan posisi lokal palsu jika pemutar tidak mendukung seeking (seperti browser streaming tertentu).
+   - Mendukung Spotify, YouTube di browser Chromium/Gecko, Foobar2000, VLC, dan Apple Music melalui worker COM MTA + channel perintah dedicated.
+   - Ekstraksi **Album Art Thumbnail** (`cover_url`), judul dengan marquee otomatis untuk judul panjang, timeline scrubber dengan interpolasi `LastUpdatedTime` + micro-clock `100ms`, kontrol Play/Pause/Next/Previous, serta deteksi `IsPlaybackPositionEnabled()` untuk mencegah seek palsu.
 
 5. **Live Synced Lyrics & Multi-Script Romanizer**
-    - Pencarian lirik otomatis bebas registrasi melalui LRCLIB REST API dengan **Smart Duration Matching** (memilih hasil lirik dengan selisih durasi audio paling minimal guna mencegah ketidakcocokan versi Music Video vs Album).
-    - **Apple Music Style Focal Typography**: Baris lirik aktif ditonjolkan dengan text shadow cyan menyala (`text-shadow: 0 0 14px ...`), scale membesar, dan *progressive opacity falloff* halus tanpa menggunakan CSS filter blur berat yang membebani GPU.
-    - **Manual Lyrics Candidate Selector (Change Lyrics)**: Tombol pemilih alternatif lirik untuk mencari dan mengganti kandidat lirik lagu secara manual jika hasil otomatis tidak sesuai, disimpan per-track di `localStorage`.
-    - Pembersih judul otomatis (*regex sanitizer*) untuk membuang keyword noise video YouTube seperti `[Official Music Video]`, `(feat. ...)`.
-    - **Sinkronisasi Presisi Tinggi**:
-      - Mendukung parsing tag standar `[offset: +/-ms]` dari file LRC.
-      - Kontrol penyesuaian manual langsung di UI: tombol `[-]` (delay 0.25s) dan `[+]` (advance 0.25s) dengan reset `0.00s` dan penyimpanan otomatis per-lagu (`localStorage`).
-      - **Click-to-Seek**: Klik pada baris lirik mana pun untuk langsung melompatkan pemutaran audio ke detik tersebut.
-      - Auto-scroll halus dengan posisi lirik aktif selalu berada tepat di tengah layar (*dead-center*).
-    - **Engine Transliterasi Multi-Aksara Modern**:
-      - **Jepang**: Hepburn Romaji lengkap dengan kamus 3.116 Joyo & Jinmeiyo Kanji bacaan On/Kun modern, penanganan sokuon dinamis (`っ`/`ッ` $\to$ duplikasi konsonan berikutnya seperti `kippu`, `ippai`, `gakkou`), tanda pengulangan `々` (`hibi`, `tokidoki`), konjugasi okurigana lirik lagu, dan perbaikan partikel `で`.
-      - **Korea**: Algoritma dekomposisi suku kata Hangul (Revised Romanization).
-      - **Sirilik & Arab**: Transliterasi fonetik Latin otomatis dengan tombol toggle **Latin** cepat.
+   - Pencarian lirik otomatis via LRCLIB REST API (dengan fallback pencarian synced apabila `/api/get` hanya mengembalikan lirik polos, serta tampilan fallback plain lyrics).
+   - **Manual Lyrics Candidate Selector**: Modal pemilihan versi lirik dengan kolom pencarian manual dan tombol `Reset to default` tanpa merusak cache default.
+   - Pembersih metadata cerdas (`- Topic`, `VEVO`, `[Official MV]` tanpa menghapus `[Alexandros]`).
+   - Parser LRC lengkap (multi-timestamp `[00:15.20][01:30.40]`, `[offset: +/-ms]`, jeda instrumental), kontrol offset `±0.25s`, **Click-to-Seek**, dan auto-scroll *dead-center* yang berhenti sementara saat user scroll/drag scrollbar.
+   - **Engine Transliterasi Multi-Aksara**:
+     - **Jepang**: Hepburn Romaji single-pass (sokuon akurat seperti `issho`/`happyou`, small kana, `々`, 3.116 Kanji).
+     - **Korea**: Revised Romanization Hangul + Compatibility Jamo (`ㅋㅋㅋ`, `ㅠㅠ`).
+     - **Sirilik & Arab**: Peta lengkap Sirilik (termasuk `П`) dan Arab (termasuk `ش`, ligatur `لا`, dan strip harakat).
 
 ---
 
@@ -76,7 +61,7 @@ An ultra-lightweight, high-performance Dynamic Island utility for Windows with a
 ## How to Run & Develop
 
 ### Prerequisites
-- Node.js v18+ & npm
+- Node.js v22+ & npm
 - Rust toolchain (`rustc` & `cargo`)
 - On Windows: WebView2 Runtime (pre-installed on Windows 10 & 11)
 - Untuk build installer `.msi`: WiX Toolset v3 (`winget install -e --id FireGiant.WiX`)
@@ -101,6 +86,7 @@ npm run tauri build -- --bundles msi
 
 ### Run Tests
 ```bash
+npm test
 npm run build
-cd src-tauri && cargo test
+cd src-tauri && cargo test --lib
 ```

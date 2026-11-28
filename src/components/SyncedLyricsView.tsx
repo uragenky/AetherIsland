@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { LyricsData, MediaSessionInfo, LyricsCandidate } from '../types';
-import { Sparkles, Disc3, Languages, Play, Pause, ListMusic, Check } from 'lucide-react';
+import { Sparkles, Disc3, Languages, Play, Pause, ListMusic, Check, Search, Subtitles } from 'lucide-react';
 import {
   ProcessedLyricLine,
   buildProcessedLines,
@@ -15,9 +15,10 @@ interface SyncedLyricsViewProps {
   isLoading: boolean;
   onSeek: (positionMs: number) => void;
   onPlayPause?: () => void;
-  onBack: () => void;
   onLyricsChange?: (data: LyricsData) => void;
   isGhost?: boolean;
+  showAmbientLyrics?: boolean;
+  onToggleAmbientLyrics?: () => void;
 }
 
 export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
@@ -29,16 +30,21 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
   onPlayPause,
   onLyricsChange,
   isGhost = false,
+  showAmbientLyrics = false,
+  onToggleAmbientLyrics,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
   const isUserScrollingRef = useRef(false);
+  const isProgrammaticScrollRef = useRef(false);
   const userScrollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const programmaticResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [showRomanized, setShowRomanized] = useState(true);
   const [showCandidateModal, setShowCandidateModal] = useState(false);
   const [candidates, setCandidates] = useState<LyricsCandidate[]>([]);
   const [isSearchingCandidates, setIsSearchingCandidates] = useState(false);
+  const [customSearchQuery, setCustomSearchQuery] = useState('');
 
   // Preference key for custom selected lyric
   const candidatePrefKey = useMemo(() => {
@@ -56,7 +62,15 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     }
   });
 
+  // Reset modal, search state, and scroll position when track changes
   useEffect(() => {
+    setShowCandidateModal(false);
+    setCandidates([]);
+    setCustomSearchQuery('');
+    isUserScrollingRef.current = false;
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
     try {
       const saved = localStorage.getItem(candidatePrefKey);
       setSavedCustomId(saved ? parseInt(saved, 10) : null);
@@ -65,18 +79,13 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     }
   }, [candidatePrefKey]);
 
-  const handleToggleCandidates = async () => {
-    if (showCandidateModal) {
-      setShowCandidateModal(false);
-      return;
-    }
-
-    setShowCandidateModal(true);
+  const fetchCandidates = async (queryOverride?: string) => {
     setIsSearchingCandidates(true);
     try {
       const results = await invoke<LyricsCandidate[]>('search_lyrics_candidates', {
         title: media.title,
         artist: media.artist,
+        customQuery: queryOverride?.trim() || undefined,
       });
       setCandidates(results);
     } catch {
@@ -84,6 +93,20 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     } finally {
       setIsSearchingCandidates(false);
     }
+  };
+
+  const handleToggleCandidates = async () => {
+    if (showCandidateModal) {
+      setShowCandidateModal(false);
+      return;
+    }
+    setShowCandidateModal(true);
+    await fetchCandidates();
+  };
+
+  const handleManualCandidateSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await fetchCandidates(customSearchQuery);
   };
 
   const handleSelectCandidate = async (c: LyricsCandidate) => {
@@ -111,6 +134,7 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
         title: media.title,
         artist: media.artist,
         durationSecs,
+        bypassCache: true,
       });
       onLyricsChange?.(data);
       setShowCandidateModal(false);
@@ -135,7 +159,6 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     }
   });
 
-  // Reload saved offset when track changes
   useEffect(() => {
     try {
       const saved = localStorage.getItem(storageKey);
@@ -162,23 +185,37 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     } catch {}
   };
 
-  // Precompute transliteration once per track to eliminate runtime CPU overhead
+  // Precompute transliteration once per track
   const processedLines = useMemo<ProcessedLyricLine[]>(
     () => buildProcessedLines(lyricsData),
     [lyricsData]
   );
 
-  // Active line index lookup
   const activeIndex = useMemo(
     () => findActiveLyricIndex(processedLines, currentPositionMs, userOffsetMs),
     [processedLines, currentPositionMs, userOffsetMs]
   );
 
-  // Smooth centering scroll handler using browser native centering
+  // Trim stale lineRefs and reset scroll on new track intro
+  useEffect(() => {
+    lineRefs.current.length = processedLines.length;
+    if (containerRef.current && processedLines.length > 0 && activeIndex < 0) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [processedLines, activeIndex]);
+
   const scrollToLine = useCallback((index: number) => {
     if (index < 0) return;
     const lineEl = lineRefs.current[index];
     if (!lineEl) return;
+
+    isProgrammaticScrollRef.current = true;
+    if (programmaticResetTimeoutRef.current) {
+      clearTimeout(programmaticResetTimeoutRef.current);
+    }
+    programmaticResetTimeoutRef.current = setTimeout(() => {
+      isProgrammaticScrollRef.current = false;
+    }, 550);
 
     lineEl.scrollIntoView({
       behavior: 'smooth',
@@ -187,7 +224,6 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     });
   }, []);
 
-  // Auto-scroll when activeIndex changes unless user is manually inspecting
   useEffect(() => {
     if (!isUserScrollingRef.current && activeIndex >= 0) {
       scrollToLine(activeIndex);
@@ -202,10 +238,10 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
       }
     }, 60);
     return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Detect user manual scroll/wheel to pause auto-scrolling temporarily
-  const handleUserWheel = () => {
+  const pauseAutoScrollForUser = useCallback(() => {
     isUserScrollingRef.current = true;
     if (userScrollTimeoutRef.current) {
       clearTimeout(userScrollTimeoutRef.current);
@@ -216,13 +252,18 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
         scrollToLine(activeIndex);
       }
     }, 2500);
+  }, [activeIndex, scrollToLine]);
+
+  const handleContainerScroll = () => {
+    if (!isProgrammaticScrollRef.current) {
+      pauseAutoScrollForUser();
+    }
   };
 
   useEffect(() => {
     return () => {
-      if (userScrollTimeoutRef.current) {
-        clearTimeout(userScrollTimeoutRef.current);
-      }
+      if (userScrollTimeoutRef.current) clearTimeout(userScrollTimeoutRef.current);
+      if (programmaticResetTimeoutRef.current) clearTimeout(programmaticResetTimeoutRef.current);
     };
   }, []);
 
@@ -233,28 +274,47 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
     return `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
   };
 
-  const progressPercent = media.duration_ms > 0
-    ? Math.min(100, (currentPositionMs / media.duration_ms) * 100)
-    : 0;
+  const canSeek = Boolean(media.has_media && media.duration_ms > 0 && media.can_seek !== false);
+
+  const progressPercent =
+    media.duration_ms > 0 ? Math.min(100, (currentPositionMs / media.duration_ms) * 100) : 0;
 
   const handleSliderClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (media.duration_ms <= 0) return;
+    if (!canSeek) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const clickX = e.clientX - rect.left;
     const ratio = Math.max(0, Math.min(1, clickX / rect.width));
     onSeek(Math.floor(ratio * media.duration_ms));
   };
 
+  const plainLines = useMemo(() => {
+    if (processedLines.length > 0 || !lyricsData?.plain_lyrics) return [];
+    return lyricsData.plain_lyrics
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+  }, [processedLines.length, lyricsData?.plain_lyrics]);
+
   return (
     <div className="flex flex-col w-full h-full text-white justify-between">
       {/* Sub-toolbar */}
-      <div className={`flex items-center justify-between pb-1 mb-1 px-1 flex-shrink-0 border-b ${isGhost ? 'border-transparent' : 'border-white/10'}`}>
+      <div
+        className={`flex items-center justify-between pb-1 mb-1 px-1 flex-shrink-0 border-b ${
+          isGhost ? 'border-white/15' : 'border-white/10'
+        }`}
+      >
         <div className="flex items-center gap-1.5 text-xs font-medium text-cyan-400">
           <Sparkles className="w-3.5 h-3.5 animate-pulse" />
-          <span className="tracking-wide text-[11px]">Live Synced Lyrics</span>
+          <span className="tracking-wide text-[11px]">
+            {processedLines.length > 0
+              ? 'Live Synced Lyrics'
+              : plainLines.length > 0
+              ? 'Plain Lyrics'
+              : 'Lyrics'}
+          </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           {/* Per-track Manual Sync Offset: [-] [±0.00s] [+] */}
           <div
             className="flex items-center bg-cyan-500/10 border border-cyan-500/20 rounded-full px-1 py-0.5 text-[10px] text-neutral-300"
@@ -274,7 +334,9 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
               }`}
               title="Click to reset offset to 0.00s"
             >
-              {userOffsetMs > 0 ? `+${(userOffsetMs / 1000).toFixed(2)}s` : `${(userOffsetMs / 1000).toFixed(2)}s`}
+              {userOffsetMs > 0
+                ? `+${(userOffsetMs / 1000).toFixed(2)}s`
+                : `${(userOffsetMs / 1000).toFixed(2)}s`}
             </button>
             <button
               onClick={() => handleAdjustOffset(250)}
@@ -297,6 +359,20 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
             <Languages className="w-3 h-3" />
             <span>Latin</span>
           </button>
+
+          {onToggleAmbientLyrics && (
+            <button
+              onClick={onToggleAmbientLyrics}
+              className={`flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full transition-all cursor-pointer border active:scale-95 ${
+                showAmbientLyrics
+                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30'
+                  : 'text-neutral-400 border-white/10 hover:text-white hover:bg-white/5'
+              }`}
+              title="Toggle single-line Ambient Lyrics in compact Ghost Mode"
+            >
+              <Subtitles className="w-3 h-3" />
+            </button>
+          )}
 
           <button
             onClick={handleToggleCandidates}
@@ -335,13 +411,32 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Manual search query form */}
+          <form onSubmit={handleManualCandidateSearch} className="flex items-center gap-1 px-1">
+            <input
+              type="text"
+              value={customSearchQuery}
+              onChange={(e) => setCustomSearchQuery(e.target.value)}
+              placeholder="Custom search (title / artist)..."
+              className="flex-1 bg-white/5 border border-white/15 rounded-lg px-2 py-1 text-[11px] text-white placeholder-neutral-500 focus:outline-none focus:border-cyan-400/60 select-text"
+            />
+            <button
+              type="submit"
+              className="px-2 py-1 rounded-lg bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/30 text-[10px] cursor-pointer active:scale-95 transition-all"
+              title="Search LRCLIB"
+            >
+              <Search className="w-3 h-3" />
+            </button>
+          </form>
+
           {isSearchingCandidates ? (
-            <div className="flex flex-col items-center justify-center h-[100px] text-xs text-neutral-400 gap-2">
+            <div className="flex flex-col items-center justify-center h-[72px] text-xs text-neutral-400 gap-2">
               <div className="w-4 h-4 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
               <span className="text-[11px]">Searching LRCLIB database...</span>
             </div>
           ) : candidates.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-[100px] text-xs text-neutral-400 gap-1.5">
+            <div className="flex flex-col items-center justify-center h-[72px] text-xs text-neutral-400 gap-1.5">
               <span>No alternative versions found</span>
               <button
                 onClick={() => setShowCandidateModal(false)}
@@ -359,11 +454,7 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
                   onClick={() => handleSelectCandidate(c)}
                   className={`flex items-center justify-between p-2 rounded-xl border text-xs cursor-pointer transition-all active:scale-[0.98] ${
                     isSelected
-                      ? isGhost
-                        ? 'bg-transparent border-transparent text-cyan-200'
-                        : 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
-                      : isGhost
-                      ? 'bg-transparent border-transparent hover:bg-white/5 text-neutral-300'
+                      ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
                       : 'bg-white/5 border-white/10 hover:bg-white/10 text-neutral-300'
                   }`}
                 >
@@ -387,7 +478,10 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
                     </span>
                     {Boolean(c.duration && c.duration > 0) && (
                       <span className="text-[10px] font-mono text-neutral-400">
-                        {Math.floor(c.duration! / 60)}:{(Math.floor(c.duration! % 60)).toString().padStart(2, '0')}
+                        {Math.floor(c.duration! / 60)}:
+                        {Math.floor(c.duration! % 60)
+                          .toString()
+                          .padStart(2, '0')}
                       </span>
                     )}
                     {isSelected && <Check className="w-3.5 h-3.5 text-cyan-400 ml-0.5" />}
@@ -398,11 +492,11 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
           )}
         </div>
       ) : (
-        /* Lyrics Content with bounded height, smooth mask gradients, and hardware-accelerated transitions */
         <div
           ref={containerRef}
-          onWheel={handleUserWheel}
-          onTouchMove={handleUserWheel}
+          onWheel={pauseAutoScrollForUser}
+          onTouchMove={pauseAutoScrollForUser}
+          onScroll={handleContainerScroll}
           className="h-[142px] overflow-y-auto overflow-x-hidden space-y-2 py-16 text-center select-none"
           style={{
             maskImage:
@@ -416,19 +510,12 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
               <div className="w-5 h-5 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
               <span className="text-neutral-400 font-medium">Fetching real-time lyrics...</span>
             </div>
-          ) : processedLines.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-neutral-400 text-xs px-4 gap-1">
-              <Disc3 className="w-6 h-6 text-neutral-600 animate-spin" style={{ animationDuration: '6s' }} />
-              <p className="font-semibold text-neutral-300 mt-1">No synchronized lyrics available</p>
-              <p className="text-[11px] text-neutral-500">
-                {lyricsData?.title ? `${lyricsData.title} • ${lyricsData.artist}` : 'Enjoy the music'}
-              </p>
-            </div>
-          ) : (
+          ) : processedLines.length > 0 ? (
             processedLines.map((line: ProcessedLyricLine, index: number) => {
               const isActive = index === activeIndex;
               const isNear = Math.abs(index - activeIndex) <= 1;
               const romanized = showRomanized ? line.romanized : null;
+              const isRest = line.text.length === 0;
 
               return (
                 <div
@@ -436,31 +523,44 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
                   ref={(el) => {
                     lineRefs.current[index] = el;
                   }}
-                  onClick={() => onSeek(line.time_ms)}
+                  onClick={() => {
+                    if (canSeek && !isRest) onSeek(line.time_ms);
+                  }}
+                  title={
+                    !isRest && !canSeek
+                      ? 'Seeking not supported by active player'
+                      : undefined
+                  }
                   style={{
                     transform: isActive
                       ? 'scale(1.06) translateZ(0)'
                       : isNear
                       ? 'scale(0.97) translateZ(0)'
                       : 'scale(0.92) translateZ(0)',
-                    opacity: isActive ? 1 : isNear ? 0.6 : 0.22,
+                    opacity: isRest ? (isActive ? 0.65 : 0.2) : isActive ? 1 : isNear ? 0.6 : 0.22,
                     color: isActive ? '#38bdf8' : isNear ? '#e2e8f0' : '#64748b',
-                    textShadow: isActive
-                      ? '0 0 14px rgba(56, 189, 248, 0.45)'
-                      : 'none',
-                    backgroundColor: isActive && !isGhost ? 'rgba(6, 182, 212, 0.12)' : 'transparent',
-                    borderColor: isActive && !isGhost ? 'rgba(56, 189, 248, 0.35)' : 'transparent',
-                    boxShadow: isActive && !isGhost ? 'inset 0 0 12px rgba(56, 189, 248, 0.08)' : 'none',
+                    textShadow:
+                      isActive && !isRest ? '0 0 14px rgba(56, 189, 248, 0.45)' : 'none',
+                    backgroundColor:
+                      isActive && !isRest && !isGhost ? 'rgba(6, 182, 212, 0.12)' : 'transparent',
+                    borderColor:
+                      isActive && !isRest && !isGhost ? 'rgba(56, 189, 248, 0.35)' : 'transparent',
+                    boxShadow:
+                      isActive && !isRest && !isGhost
+                        ? 'inset 0 0 12px rgba(56, 189, 248, 0.08)'
+                        : 'none',
                     transition:
                       'transform 320ms cubic-bezier(0.2, 0.9, 0.3, 1), opacity 260ms ease, color 260ms ease, background-color 260ms ease, border-color 260ms ease, text-shadow 260ms ease',
                     willChange: 'transform, opacity',
                   }}
-                  className={`cursor-pointer px-3 py-1.5 rounded-xl border flex flex-col items-center justify-center text-[13px] leading-snug ${
-                    isActive ? 'font-semibold' : 'font-normal'
+                  className={`${
+                    canSeek && !isRest ? 'cursor-pointer' : 'cursor-default'
+                  } px-3 py-1.5 rounded-xl border flex flex-col items-center justify-center text-[13px] leading-snug ${
+                    isActive && !isRest ? 'font-semibold' : 'font-normal'
                   }`}
                 >
-                  <span>{line.text}</span>
-                  {romanized && (
+                  <span>{isRest ? '• • •' : line.text}</span>
+                  {romanized && !isRest && (
                     <span
                       style={{
                         opacity: isActive ? 0.95 : 0.7,
@@ -475,19 +575,48 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
                 </div>
               );
             })
+          ) : plainLines.length > 0 ? (
+            <div className="space-y-1.5 px-3 -my-12 py-2">
+              {plainLines.map((line, i) => (
+                <p key={i} className="text-xs text-neutral-200/90 leading-relaxed">
+                  {line}
+                </p>
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center h-full text-neutral-400 text-xs px-4 gap-1">
+              <Disc3 className="w-6 h-6 text-neutral-600 animate-spin" style={{ animationDuration: '6s' }} />
+              <p className="font-semibold text-neutral-300 mt-1">No synchronized lyrics available</p>
+              <p className="text-[11px] text-neutral-500">
+                {lyricsData?.title ? `${lyricsData.title} • ${lyricsData.artist}` : 'Enjoy the music'}
+              </p>
+            </div>
           )}
         </div>
       )}
 
       {/* Bottom Mini Progress Scrubber */}
-      <div className={`pt-2 border-t flex items-center gap-2 px-1 text-white select-none flex-shrink-0 ${isGhost ? 'border-transparent' : 'border-white/10'}`}>
+      <div
+        className={`pt-2 border-t flex items-center gap-2 px-1 text-white select-none flex-shrink-0 ${
+          isGhost ? 'border-white/15' : 'border-white/10'
+        }`}
+      >
         {onPlayPause && (
           <button
             onClick={onPlayPause}
-            className="p-1 text-cyan-400 hover:text-cyan-200 active:scale-90 transition-all flex-shrink-0 cursor-pointer"
+            disabled={!media.has_media}
+            className={`p-1 text-cyan-400 transition-all flex-shrink-0 ${
+              media.has_media
+                ? 'hover:text-cyan-200 active:scale-90 cursor-pointer'
+                : 'opacity-40 cursor-not-allowed'
+            }`}
             title={media.is_playing ? 'Pause' : 'Play'}
           >
-            {media.is_playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
+            {media.is_playing ? (
+              <Pause className="w-3.5 h-3.5 fill-current" />
+            ) : (
+              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+            )}
           </button>
         )}
         <span className="text-[10px] font-mono text-neutral-400 flex-shrink-0">
@@ -495,8 +624,10 @@ export const SyncedLyricsView: React.FC<SyncedLyricsViewProps> = ({
         </span>
         <div
           onClick={handleSliderClick}
-          className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden cursor-pointer relative"
-          title="Click to seek"
+          className={`flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden relative ${
+            canSeek ? 'cursor-pointer' : 'cursor-default'
+          }`}
+          title={canSeek ? 'Click to seek' : 'Seeking not supported by active player'}
         >
           <div
             className="h-full bg-gradient-to-r from-cyan-400 to-blue-500 rounded-full"

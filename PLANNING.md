@@ -12,11 +12,11 @@ Dokumen ini merangkum rencana arsitektur dan eksekusi untuk peningkatan fitur, k
 
 ### Rencana Solusi & Arsitektur
 1. **Backend Rust (`src-tauri/src/lyrics.rs`)**:
-   - Tambahkan fungsi API baru `search_lyrics_candidates(track: &str, artist: &str) -> Result<Vec<LyricsCandidate>, ...>`:
-     - Mengirim kueri ke `https://lrclib.net/api/search?q={query}`.
-     - Mengembalikan daftar kandidat (ID, judul, artis, album, durasi, ketersediaan `syncedLyrics`).
-   - Tambahkan fungsi `fetch_lyrics_by_id(id: u64) -> Result<LyricsData, ...>` untuk mengambil lirik spesifik berdasarkan ID kandidat.
-   - Daftarkan Tauri command: `get_alternate_lyrics` dan `apply_lyrics_candidate`.
+   - Fungsi API `search_candidates(raw_title, raw_artist, custom_query)` (didaftarkan sebagai command `search_lyrics_candidates`):
+     - Mengirim kueri terstruktur ke `https://lrclib.net/api/search` (atau kueri bebas bila `custom_query` diisi) dengan fallback query teks penuh.
+     - Mengembalikan daftar kandidat (`LyricsCandidate`: ID, judul, artis, album, durasi, status `instrumental`, ketersediaan `syncedLyrics`).
+   - Fungsi `fetch_by_id(id, raw_title, raw_artist)` (didaftarkan sebagai command `get_lyrics_by_id`) untuk mengambil lirik spesifik berdasarkan ID kandidat dengan `id_cache` terpisah dari `default_cache`.
+   - Parameter opsional `bypass_cache` pada command `get_lyrics` untuk mendukung aksi **Reset to default**.
 2. **Penyimpanan Preferensi Pengguna**:
    - Simpan ID lirik yang dipilih manual ke dalam `localStorage` dengan key `custom_lyrics_{artist}_{title}`.
    - Ketika lagu yang sama diputar kembali, sistem langsung memuat lirik yang telah dipilih pengguna secara permanen.
@@ -92,6 +92,10 @@ Dokumen ini merangkum rencana arsitektur dan eksekusi untuk peningkatan fitur, k
    - Pasang *Start Menu Guard* dan *Fullscreen App Detection* untuk mencegah auto-dismiss dan gangguan gaming.
 3. **Fase 3: Implementasi Pilihan Lirik Alternatif & Deserialisasi LRCLIB** [SELESAI]:
    - Perbaiki deserialisasi camelCase Serde (`artistName`, `albumName`, `trackName`).
-   - Command Rust `search_lyrics_candidates` dan `get_lyrics_by_id` terverifikasi via unit test.
-   - UI selector/modal mini di lirik toolbar dengan persistensi ke `localStorage`.
-   - Penanganan smart title/artist sanitizer untuk video YouTube `Artist - Title`.
+   - Command Rust `search_lyrics_candidates` (mendukung `custom_query` manual) dan `get_lyrics_by_id` terverifikasi via unit test dengan cache terpisah (`id_cache` vs `default_cache`).
+   - UI selector/modal mini di lirik toolbar dengan persistensi ke `localStorage` dan tombol `Reset to default` (`bypass_cache`).
+   - Penanganan smart title/artist sanitizer untuk video YouTube `Artist - Title` dan `- Topic`.
+4. **Fase 4: Audit Stabilitas Proses, Win32/SMTC, Transliterasi & UI/UX** [SELESAI]:
+   - Implementasi fullscreen `window.hide()`/`show()`, `CURRENT_DOCK_MODE` eksplisit, resize+reposition atomik `SetWindowPos`, `WM_DISPLAYCHANGE`/`WM_DPICHANGED` subclass, generation token context menu, `SendInput` volume/mute, dan bypass lock klik Ghost Mode di Linux.
+   - Refactor WinRT SMTC melalui channel MTA dedicated dengan `LastUpdatedTime`, `can_seek`, dan ekstraksi album art thumbnail; ganti estimasi GPU dengan PDH `\GPU Engine(*)\Utilization Percentage` (`N/A` fallback).
+   - Perbaiki parser LRC multi-timestamp/instrumental, transliterasi `П`/`ش`/single-pass sokuon, timer & sensor global `EyesCompanion`, header `onPointerDown`, simetri ear wing, scrim Ghost Mode, sparkline persisten, serta suite unit test TypeScript & Rust.

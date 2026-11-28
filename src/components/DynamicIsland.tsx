@@ -14,6 +14,7 @@ import {
 import {
   IslandMode,
   SystemMetrics,
+  MetricsHistory,
   MediaSessionInfo,
   LyricsData,
   VisibleStatsConfig,
@@ -42,13 +43,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { hasNonLatinScript, transliterateText } from '../utils/transliterate';
-
-const formatSpeed = (kbps: number) => {
-  if (kbps >= 1024) {
-    return `${(kbps / 1024).toFixed(1)}M`;
-  }
-  return `${kbps.toFixed(0)}K`;
-};
+import { formatSpeed, calculateStatsWidth } from '../utils/islandLayout';
 
 const COMPACT_HEIGHT = 38;
 const AMBIENT_DOCKED_HEIGHT = COMPACT_HEIGHT + AMBIENT_LYRICS_GAP + AMBIENT_LYRICS_HEIGHT;
@@ -57,6 +52,7 @@ const AMBIENT_FLOATING_HEIGHT =
 
 interface DynamicIslandProps {
   metrics: SystemMetrics;
+  metricsHistory: MetricsHistory;
   media: MediaSessionInfo;
   lyricsData: LyricsData | null;
   isLyricsLoading: boolean;
@@ -69,6 +65,7 @@ interface DynamicIslandProps {
 
 export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   metrics,
+  metricsHistory,
   media,
   lyricsData,
   isLyricsLoading,
@@ -83,14 +80,18 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   const [dockStatus, setDockStatus] = useState<'top' | 'bottom' | 'floating'>('top');
   const [showIdleStats, setShowIdleStats] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const isDraggingRef = useRef(false);
 
   const isDockTop = dockStatus === 'top';
   const isDockBottom = dockStatus === 'bottom';
   const isFloating = !isDockTop && !isDockBottom;
   const [volumeFeedback, setVolumeFeedback] = useState<'up' | 'down' | null>(null);
   const volumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resizeDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevModeRef = useRef<IslandMode>('compact');
   const lastWheelTimeRef = useRef<number>(0);
   const wheelDeltaAccumRef = useRef<number>(0);
+
   const [visibleStats, setVisibleStats] = useState<VisibleStatsConfig>(() => {
     try {
       const saved = localStorage.getItem('aether_visible_stats');
@@ -104,8 +105,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   // Persistent Transparent / Ghost mode
   const [isTransparentMode, setIsTransparentMode] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('aether_transparent_mode');
-      return saved === 'true';
+      return localStorage.getItem('aether_transparent_mode') === 'true';
     } catch {
       return false;
     }
@@ -121,6 +121,13 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     }
   });
 
+  const showAmbientLyricsRef = useRef(showAmbientLyrics);
+  showAmbientLyricsRef.current = showAmbientLyrics;
+  const visibleStatsRef = useRef(visibleStats);
+  visibleStatsRef.current = visibleStats;
+  const isTransparentRef = useRef(isTransparentMode);
+  isTransparentRef.current = isTransparentMode;
+
   const handleToggleStat = (key: keyof VisibleStatsConfig) => {
     setVisibleStats((prev) => {
       const next = { ...prev, [key]: !prev[key] };
@@ -132,14 +139,23 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   };
 
   const isMediaActive = Boolean(media.has_media);
-  const hasLyrics = Boolean(lyricsData && lyricsData.parsed_lines && lyricsData.parsed_lines.length > 0);
+  const hasSyncedLyrics = Boolean(
+    lyricsData?.parsed_lines?.some((l) => l.text.trim().length > 0)
+  );
+  const hasAnyLyrics = Boolean(hasSyncedLyrics || lyricsData?.plain_lyrics?.trim());
   const hasBattery = metrics.battery_percentage !== undefined && metrics.battery_percentage !== null;
+  const hasVisibleStatItems =
+    visibleStats.cpu ||
+    visibleStats.ram ||
+    visibleStats.gpu ||
+    (visibleStats.battery && hasBattery) ||
+    visibleStats.net;
 
   const isAmbientLyricsVisible =
     isTransparentMode &&
     mode === 'compact' &&
     isMediaActive &&
-    hasLyrics &&
+    hasSyncedLyrics &&
     showAmbientLyrics;
 
   const ambientAnchorTop = isAmbientLyricsVisible && dockStatus === 'top';
@@ -147,44 +163,19 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   const anchorTop = isDockTop || ambientAnchorTop;
   const anchorBottom = isDockBottom || ambientAnchorBottom;
 
-  // Calculate dynamic width for compact stats pill based on visible metrics
-  const statsWidth = React.useMemo(() => {
-    let contentWidth = 0;
-    let count = 0;
-    if (visibleStats.cpu) {
-      contentWidth += 40;
-      count++;
-    }
-    if (visibleStats.ram) {
-      contentWidth += 40;
-      count++;
-    }
-    if (visibleStats.gpu) {
-      contentWidth += 40;
-      count++;
-    }
-    if (visibleStats.battery && hasBattery) {
-      contentWidth += 42;
-      count++;
-    }
-    if (visibleStats.net) {
-      contentWidth += 72; // 35 down + 35 up + 2 gap
-      count++;
-    }
+  const statsWidth = useMemo(
+    () => calculateStatsWidth(visibleStats, hasBattery),
+    [visibleStats, hasBattery]
+  );
 
-    if (count === 0) {
-      return 84;
+  // Exit lyrics view automatically if the media player closes
+  useEffect(() => {
+    if (!isMediaActive && mode === 'lyrics') {
+      setMode('compact');
     }
+  }, [isMediaActive, mode]);
 
-    // Concept A: Perfectly Symmetric Partitioned HUD (DOCUMENTATION.md §5.1: 120px - 340px x 38px)
-    // Left padding (12px) + eyes slot (36px) + space to divider (10px) + divider (1.5px) + space to first stat (10px) + right padding (12.5px) = 82px
-    // When all 5 metrics are active: 82 + 234 (stats) + 24 (4 gaps * 6px) = 340px (exact documentation max width)
-    const basePillWidth = 82;
-    const gapWidth = Math.max(0, count - 1) * 6;
-    return Math.max(120, basePillWidth + contentWidth + gapWidth);
-  }, [visibleStats, hasBattery]);
-
-  // Listen to real-time window movement & edge snap state from Tauri backend
+  // Listen to real-time window movement, edge snap state & menu events from Tauri backend
   useEffect(() => {
     invoke<string>('get_dock_status')
       .then((status) => {
@@ -220,6 +211,10 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       setIsTransparentMode((prev) => !prev);
     });
 
+    const unlistenAmbient = listen('menu-toggle-ambient', () => {
+      setShowAmbientLyrics((prev) => !prev);
+    });
+
     const unlistenAlt = listen<boolean>('ghost-alt-state', (event) => {
       setIsAltHeld(Boolean(event.payload));
     });
@@ -230,7 +225,16 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       unlistenStats.then((f) => f());
       unlistenMenuStat.then((f) => f());
       unlistenGhost.then((f) => f());
+      unlistenAmbient.then((f) => f());
       unlistenAlt.then((f) => f());
+    };
+  }, []);
+
+  // Cleanup timers on unmount
+  useEffect(() => {
+    return () => {
+      if (volumeTimerRef.current) clearTimeout(volumeTimerRef.current);
+      if (resizeDelayTimerRef.current) clearTimeout(resizeDelayTimerRef.current);
     };
   }, []);
 
@@ -255,51 +259,89 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     invoke('set_interactive_override', { active: mode !== 'compact' }).catch(() => {});
   }, [mode]);
 
-  // Dynamically resize and re-center OS native window when mode changes
+  // Dynamically resize OS native window when layout changes (never mid-drag!)
   useEffect(() => {
-    const resizeWindow = async () => {
+    if (isDraggingRef.current) return;
+
+    if (resizeDelayTimerRef.current) {
+      clearTimeout(resizeDelayTimerRef.current);
+      resizeDelayTimerRef.current = null;
+    }
+
+    const isCollapsing = prevModeRef.current !== 'compact' && mode === 'compact';
+    prevModeRef.current = mode;
+
+    const applySize = async () => {
+      if (isDraggingRef.current) return;
       try {
-        const isDocked = (dockStatus === 'top' || dockStatus === 'bottom') && !isDragging;
+        const isDocked = dockStatus === 'top' || dockStatus === 'bottom';
         const earBuffer = isDocked ? 30.0 : 0.0;
         if (mode === 'compact') {
           if (isAmbientLyricsVisible) {
-            const ambientDocked = dockStatus === 'top' || dockStatus === 'bottom';
-            const height = ambientDocked ? AMBIENT_DOCKED_HEIGHT : AMBIENT_FLOATING_HEIGHT;
+            const height = isDocked ? AMBIENT_DOCKED_HEIGHT : AMBIENT_FLOATING_HEIGHT;
             await invoke('set_island_window_size', {
               width: 370.0 + earBuffer,
               height,
               yOffset: 0.0,
             });
           } else if (isMediaActive) {
-            await invoke('set_island_window_size', { width: 370.0 + earBuffer, height: COMPACT_HEIGHT, yOffset: 0.0 });
-          } else if (showIdleStats) {
-            await invoke('set_island_window_size', { width: statsWidth + earBuffer, height: COMPACT_HEIGHT, yOffset: 0.0 });
+            await invoke('set_island_window_size', {
+              width: 370.0 + earBuffer,
+              height: COMPACT_HEIGHT,
+              yOffset: 0.0,
+            });
+          } else if (showIdleStats && hasVisibleStatItems) {
+            await invoke('set_island_window_size', {
+              width: statsWidth + earBuffer,
+              height: COMPACT_HEIGHT,
+              yOffset: 0.0,
+            });
           } else {
-            await invoke('set_island_window_size', { width: 84.0 + earBuffer, height: COMPACT_HEIGHT, yOffset: 0.0 });
+            await invoke('set_island_window_size', {
+              width: 84.0 + earBuffer,
+              height: COMPACT_HEIGHT,
+              yOffset: 0.0,
+            });
           }
         } else {
-          await invoke('set_island_window_size', { width: 430.0 + earBuffer, height: 276.0, yOffset: 0.0 });
+          await invoke('set_island_window_size', {
+            width: 430.0 + earBuffer,
+            height: 276.0,
+            yOffset: 0.0,
+          });
         }
       } catch {
         // Ignored in non-windowed environments
       }
     };
-    resizeWindow();
-  }, [mode, isMediaActive, showIdleStats, statsWidth, dockStatus, isDragging, isAmbientLyricsVisible]);
+
+    if (isCollapsing) {
+      // Allow Framer Motion spring shrink to finish before shrinking OS window bounds
+      resizeDelayTimerRef.current = setTimeout(() => {
+        resizeDelayTimerRef.current = null;
+        applySize();
+      }, 240);
+    } else {
+      applySize();
+    }
+  }, [
+    mode,
+    isMediaActive,
+    showIdleStats,
+    hasVisibleStatItems,
+    statsWidth,
+    dockStatus,
+    isAmbientLyricsVisible,
+  ]);
 
   const toggleExpand = () => {
-    if (mode === 'compact') {
-      setMode('expanded');
-    } else {
-      setMode('compact');
-    }
+    setMode((prev) => (prev === 'compact' ? 'expanded' : 'compact'));
   };
 
   // Drag threshold handler to avoid swallowing clicks and double-clicks
   const dragStartRef = useRef<{ x: number; y: number; isDown: boolean } | null>(null);
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    // Middle-click (wheel button) triggers quick play/pause or mute
     if (e.button === 1) {
       e.preventDefault();
       if (isMediaActive) {
@@ -321,6 +363,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       const dist = Math.hypot(e.screenX - dragStartRef.current.x, e.screenY - dragStartRef.current.y);
       if (dist > 5) {
         dragStartRef.current.isDown = false;
+        isDraggingRef.current = true;
         setIsDragging(true);
         invoke<string>('start_window_drag')
           .then((status) => {
@@ -330,18 +373,22 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
           })
           .catch(() => {})
           .finally(() => {
+            isDraggingRef.current = false;
             setIsDragging(false);
           });
       }
     }
   };
 
-  // Mouse wheel volume scrubber on compact pill with smooth throttling
+  // Mouse wheel volume scrubber on compact pill with threshold throttling
   const handleWheel = (e: React.WheelEvent) => {
     if (mode === 'compact') {
       wheelDeltaAccumRef.current += e.deltaY;
       const now = performance.now();
-      if (now - lastWheelTimeRef.current < 75 && Math.abs(wheelDeltaAccumRef.current) < 35) {
+      if (now - lastWheelTimeRef.current < 90 && Math.abs(wheelDeltaAccumRef.current) < 40) {
+        return;
+      }
+      if (Math.abs(wheelDeltaAccumRef.current) < 12) {
         return;
       }
       const steps = wheelDeltaAccumRef.current < 0 ? 1 : -1;
@@ -360,26 +407,13 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     if (dragStartRef.current) {
       dragStartRef.current.isDown = false;
     }
-    setIsDragging(false);
   };
 
-  // Ensure drag release executes snapping reliably on pointer release
+  // Fallback snap only if pointer pressed without entering native start_window_drag
   useEffect(() => {
     const handleGlobalRelease = () => {
-      if (dragStartRef.current?.isDown || isDragging) {
-        if (dragStartRef.current) dragStartRef.current.isDown = false;
-        setTimeout(() => {
-          invoke<string>('snap_island')
-            .then((status) => {
-              if (status === 'top' || status === 'bottom' || status === 'floating') {
-                setDockStatus(status);
-              }
-            })
-            .catch(() => {})
-            .finally(() => {
-              setIsDragging(false);
-            });
-        }, 35);
+      if (dragStartRef.current?.isDown) {
+        dragStartRef.current.isDown = false;
       }
     };
     window.addEventListener('pointerup', handleGlobalRelease);
@@ -388,41 +422,50 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       window.removeEventListener('pointerup', handleGlobalRelease);
       window.removeEventListener('mouseup', handleGlobalRelease);
     };
-  }, [isDragging]);
+  }, []);
 
-  const displayTrack = media.title ? `${media.title}${media.artist ? ` — ${media.artist}` : ''}` : 'No Track Playing';
-  const romajiTrack = hasNonLatinScript(displayTrack) ? transliterateText(displayTrack) : null;
+  const displayTrack = media.title
+    ? `${media.title}${media.artist ? ` — ${media.artist}` : ''}`
+    : 'No Track Playing';
+
+  const romajiTrack = useMemo(
+    () => (hasNonLatinScript(displayTrack) ? transliterateText(displayTrack) : null),
+    [displayTrack]
+  );
 
   const [isHovered, setIsHovered] = useState(false);
 
-  // In transparent mode, hover actions only activate while Alt is held (window is click-through otherwise)
   const effectiveHovered = isTransparentMode
     ? mode === 'compact'
       ? isAltHeld
       : isHovered
     : isHovered;
 
+  const compactStatsActive = showIdleStats && hasVisibleStatItems;
   const pillWidth =
     mode === 'compact'
       ? isMediaActive
         ? 370
-        : showIdleStats
+        : compactStatsActive
         ? statsWidth
         : 84
       : 430;
   const pillHeight = mode === 'compact' ? COMPACT_HEIGHT : 276;
 
-  // Background color for Solid vs Ghost (100% transparent)
-  const pillBgColor = isTransparentMode ? 'transparent' : '#000000';
+  // Compact Ghost stays 100% transparent content-only; Expanded/Lyrics Ghost uses a readable dark scrim
+  const pillBgColor = isTransparentMode
+    ? mode === 'compact'
+      ? 'transparent'
+      : 'rgba(10, 12, 16, 0.72)'
+    : '#000000';
 
-  // Content-only affordance for Ghost Mode (no background, no outline)
-  const ghostTextShadow = isTransparentMode
-    ? isAltHeld
-      ? '0 1px 2px rgba(0,0,0,0.9), 0 0 8px rgba(56,189,248,0.55)'
-      : '0 1px 2px rgba(0,0,0,0.9), 0 0 6px rgba(0,0,0,0.5)'
-    : 'none';
+  const ghostTextShadow =
+    isTransparentMode && mode === 'compact'
+      ? isAltHeld
+        ? '0 1px 2px rgba(0,0,0,0.9), 0 0 8px rgba(56,189,248,0.55)'
+        : '0 1px 2px rgba(0,0,0,0.9), 0 0 6px rgba(0,0,0,0.5)'
+      : 'none';
 
-  // Floating outline brightness (Solid mode only; Ghost mode has no outline)
   const floatingOutlineColor = isMediaActive
     ? effectiveHovered
       ? 'rgba(56, 189, 248, 0.75)'
@@ -435,7 +478,6 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     ? 'rgba(255, 255, 255, 0.55)'
     : 'rgba(255, 255, 255, 0.30)';
 
-  // Docked outline: Solid mode only
   const showDockedOutline = effectiveHovered || metrics.cpu_usage > 80;
   const dockedStrokeColor = showDockedOutline
     ? metrics.cpu_usage > 80
@@ -445,7 +487,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       : 'rgba(255, 255, 255, 0.45)'
     : 'transparent';
 
-  // Continuous vector path for docked modes (ears + body silhouette)
+  // Continuous symmetric vector path for docked modes (ears + body silhouette)
   const dockedPath = useMemo(() => {
     if (isFloating) return '';
     const r = mode === 'compact' ? 19 : 24;
@@ -455,7 +497,6 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     const h = pillHeight;
 
     if (isDockTop) {
-      // Inset stroke by 0.5px so it remains 100% inside window bounds
       return [
         `M ${-wingW} 0`,
         `C ${-wingW * 0.45} 0 0.5 ${wingH * 0.45} 0.5 ${wingH}`,
@@ -464,7 +505,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         `L ${w - r} ${h - 0.5}`,
         `A ${r - 0.5} ${r - 0.5} 0 0 0 ${w - 0.5} ${h - r}`,
         `L ${w - 0.5} ${wingH}`,
-        `C ${w - 0.5} ${wingH * 0.45} ${w + wingW * 0.55} 0 ${w + wingW} 0`,
+        `C ${w - 0.5} ${wingH * 0.45} ${w + wingW * 0.45} 0 ${w + wingW} 0`,
       ].join(' ');
     }
 
@@ -477,22 +518,21 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         `L ${w - r} 0.5`,
         `A ${r - 0.5} ${r - 0.5} 0 0 1 ${w - 0.5} ${r}`,
         `L ${w - 0.5} ${h - wingH}`,
-        `C ${w - 0.5} ${h - wingH * 0.45} ${w + wingW * 0.55} ${h} ${w + wingW} ${h}`,
+        `C ${w - 0.5} ${h - wingH * 0.45} ${w + wingW * 0.45} ${h} ${w + wingW} ${h}`,
       ].join(' ');
     }
 
     return '';
   }, [pillWidth, pillHeight, isDockTop, isDockBottom, isFloating, mode]);
 
+  const showEarWings = !isFloating && (!isTransparentMode || mode !== 'compact');
+  const shouldMarquee = displayTrack.length > 24;
+
   return (
     <div
       className={`fixed inset-0 flex justify-center ${
-        anchorBottom
-          ? 'items-end'
-          : anchorTop
-          ? 'items-start'
-          : 'items-center'
-      } select-none pointer-events-auto`}
+        anchorBottom ? 'items-end' : anchorTop ? 'items-start' : 'items-center'
+      } select-none pointer-events-none`}
     >
       <motion.div
         layout
@@ -507,8 +547,9 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
           e.preventDefault();
           e.stopPropagation();
           invoke('show_context_menu', {
-            config: visibleStats,
-            transparentMode: isTransparentMode,
+            config: visibleStatsRef.current,
+            transparentMode: isTransparentRef.current,
+            ambientLyrics: showAmbientLyricsRef.current,
           }).catch(() => {});
         }}
         onPointerEnter={() => {
@@ -523,28 +564,62 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         }}
         style={{
           backgroundColor: pillBgColor,
+          backdropFilter: isTransparentMode && mode !== 'compact' ? 'blur(12px)' : undefined,
+          WebkitBackdropFilter: isTransparentMode && mode !== 'compact' ? 'blur(12px)' : undefined,
           width: `${pillWidth}px`,
           height: `${pillHeight}px`,
-          border: isFloating && !isTransparentMode ? `1px solid ${floatingOutlineColor}` : 'none',
-          borderTopLeftRadius: isDockTop ? '0px' : (mode === 'compact' ? (isDockBottom ? '19px' : '9999px') : '24px'),
-          borderTopRightRadius: isDockTop ? '0px' : (mode === 'compact' ? (isDockBottom ? '19px' : '9999px') : '24px'),
-          borderBottomLeftRadius: isDockBottom ? '0px' : (mode === 'compact' ? (isDockTop ? '19px' : '9999px') : '24px'),
-          borderBottomRightRadius: isDockBottom ? '0px' : (mode === 'compact' ? (isDockTop ? '19px' : '9999px') : '24px'),
+          border:
+            isFloating && (!isTransparentMode || mode !== 'compact')
+              ? `1px solid ${
+                  isTransparentMode ? 'rgba(255, 255, 255, 0.16)' : floatingOutlineColor
+                }`
+              : 'none',
+          borderTopLeftRadius: isDockTop
+            ? '0px'
+            : mode === 'compact'
+            ? isDockBottom
+              ? '19px'
+              : '9999px'
+            : '24px',
+          borderTopRightRadius: isDockTop
+            ? '0px'
+            : mode === 'compact'
+            ? isDockBottom
+              ? '19px'
+              : '9999px'
+            : '24px',
+          borderBottomLeftRadius: isDockBottom
+            ? '0px'
+            : mode === 'compact'
+            ? isDockTop
+              ? '19px'
+              : '9999px'
+            : '24px',
+          borderBottomRightRadius: isDockBottom
+            ? '0px'
+            : mode === 'compact'
+            ? isDockTop
+              ? '19px'
+              : '9999px'
+            : '24px',
           textShadow: ghostTextShadow,
-          boxShadow: isTransparentMode
-            ? 'none'
-            : isMediaActive
-            ? 'none'
-            : metrics.cpu_usage > 80
-            ? 'inset 0 0 16px rgba(251, 113, 133, 0.18)'
-            : effectiveHovered
-            ? 'inset 0 0 12px rgba(255, 255, 255, 0.08)'
-            : 'none',
+          boxShadow:
+            isTransparentMode && mode === 'compact'
+              ? 'none'
+              : metrics.cpu_usage > 80
+              ? 'inset 0 0 16px rgba(251, 113, 133, 0.18)'
+              : isMediaActive && mode === 'compact'
+              ? 'inset 0 0 16px rgba(56, 189, 248, 0.14)'
+              : effectiveHovered
+              ? 'inset 0 0 12px rgba(255, 255, 255, 0.08)'
+              : 'none',
         }}
-        className={`relative ${isTransparentMode ? '' : 'bg-black'} flex items-center justify-center select-none`}
+        className={`relative pointer-events-auto ${
+          isTransparentMode ? '' : 'bg-black'
+        } flex items-center justify-center select-none`}
       >
-        {/* Outward Concave Ear Wings (Solid mode, docked only) */}
-        {!isFloating && !isTransparentMode && (
+        {/* Outward Concave Ear Wings (Docked only) */}
+        {showEarWings && (
           <>
             {isDockTop && (
               <>
@@ -564,7 +639,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                   viewBox="0 0 16 10"
                   fill="none"
                 >
-                  <path d="M 0 0 L 0 10 L 2 10 C 2 4.5 9.7 0 16 0 Z" fill={pillBgColor} />
+                  <path d="M 0 0 L 0 10 L 2 10 C 2 4.5 8.3 0 16 0 Z" fill={pillBgColor} />
                 </svg>
               </>
             )}
@@ -586,7 +661,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                   viewBox="0 0 16 10"
                   fill="none"
                 >
-                  <path d="M 0 10 L 0 0 L 2 0 C 2 5.5 9.7 10 16 10 Z" fill={pillBgColor} />
+                  <path d="M 0 10 L 0 0 L 2 0 C 2 5.5 8.3 10 16 10 Z" fill={pillBgColor} />
                 </svg>
               </>
             )}
@@ -613,15 +688,11 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         <AnimatePresence>
           {volumeFeedback && mode === 'compact' && (
             <motion.div
-              initial={{ opacity: 0, scale: 0.85 }}
+              initial={{ opacity: 0, scale: 0.88 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.85 }}
+              exit={{ opacity: 0, scale: 0.88 }}
               transition={{ duration: 0.12 }}
-              className={`absolute inset-0 rounded-full flex items-center justify-center gap-1.5 text-cyan-300 text-xs font-medium z-50 pointer-events-none ${
-                isTransparentMode
-                  ? 'bg-transparent border-transparent'
-                  : 'bg-black/92 border border-cyan-500/40'
-              }`}
+              className="absolute inset-0 rounded-full flex items-center justify-center gap-1.5 text-cyan-300 text-xs font-medium z-50 pointer-events-none bg-black/88 border border-cyan-500/40 backdrop-blur-sm"
             >
               <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
               <span className="font-mono text-[11px] tracking-wide">
@@ -630,169 +701,336 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
             </motion.div>
           )}
         </AnimatePresence>
-        {/* COMPACT MODE */}
-        <AnimatePresence mode="popLayout" initial={false}>
-          {mode === 'compact' && (
+
+        {/* COMPACT & EXPANDED VIEWS */}
+        <AnimatePresence mode="wait" initial={false}>
+          {mode === 'compact' ? (
             isMediaActive ? (
               <motion.div
                 key="compact-media"
-                initial={{ opacity: 0, scale: 0.96, filter: 'blur(3px)' }}
-                animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
-                exit={{ opacity: 0, scale: 0.96, filter: 'blur(3px)' }}
-                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
                 className="relative z-10 flex items-center justify-between w-full h-full gap-1.5 px-3 py-1"
-                style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%', height: '100%' }}
               >
-              {/* Eyes Companion (Left) */}
-              <div
-                className="flex items-center flex-shrink-0 cursor-pointer"
-                style={{ display: 'inline-flex', alignItems: 'center' }}
-                title="Double-click to expand dashboard"
-              >
-                <EyesCompanion
-                  mood="idle"
-                  isMusicPlaying={media.is_playing}
-                  cpuUsage={metrics.cpu_usage}
-                  isCharging={metrics.is_charging}
-                  isDragging={isDragging}
-                  size="small"
-                  onDoubleClick={toggleExpand}
-                />
-              </div>
-
-              {/* Lyrics Icon Button (Shown if lyrics exist) */}
-              {hasLyrics && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (isTransparentMode) {
-                      setShowAmbientLyrics((prev) => !prev);
-                    } else {
-                      setMode('lyrics');
-                    }
-                  }}
-                  className={`relative p-1 rounded-full transition-all cursor-pointer flex-shrink-0 ${
-                    isTransparentMode && showAmbientLyrics
-                      ? 'text-cyan-200'
-                      : 'text-cyan-400 hover:text-white hover:bg-cyan-500/20'
-                  }`}
-                  title={
-                    isTransparentMode
-                      ? showAmbientLyrics
-                        ? 'Hide Ambient Lyrics'
-                        : 'Show Ambient Lyrics'
-                      : 'Lyrics Available — Click to view Live Lyrics'
-                  }
+                {/* Eyes Companion (Left) */}
+                <div
+                  className="flex items-center flex-shrink-0 cursor-pointer"
+                  title="Double-click to expand dashboard"
                 >
-                  <Mic2 className="w-3.5 h-3.5 drop-shadow-[0_0_6px_rgba(6,182,212,0.8)]" />
-                  <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 bg-cyan-400 rounded-full animate-pulse shadow-[0_0_4px_#22d3ee]" />
-                </button>
-              )}
+                  <EyesCompanion
+                    mood="idle"
+                    isMusicPlaying={media.is_playing}
+                    cpuUsage={metrics.cpu_usage}
+                    isCharging={metrics.is_charging}
+                    isDragging={isDragging}
+                    size="small"
+                    onDoubleClick={toggleExpand}
+                  />
+                </div>
 
-              {/* Middle Content (Draggable Area, Double-Click to Expand Dashboard) */}
-              <div
+                {/* Lyrics Icon Button (Opens Synced Lyrics consistently) */}
+                {hasAnyLyrics && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMode('lyrics');
+                    }}
+                    className="relative p-1 rounded-full transition-all cursor-pointer flex-shrink-0 text-cyan-400 hover:text-white hover:bg-cyan-500/20"
+                    title="Lyrics Available — Click to view Live Lyrics"
+                  >
+                    <Mic2 className="w-3.5 h-3.5 drop-shadow-[0_0_6px_rgba(6,182,212,0.8)]" />
+                    {hasSyncedLyrics && (
+                      <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 bg-cyan-400 rounded-full animate-pulse shadow-[0_0_4px_#22d3ee]" />
+                    )}
+                  </button>
+                )}
+
+                {/* Middle Content (Draggable Area, Double-Click to Expand Dashboard) */}
+                <div
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    toggleExpand();
+                  }}
+                  className="flex-1 min-w-0 flex items-center justify-center px-1 overflow-hidden cursor-grab active:cursor-grabbing"
+                  title={romajiTrack ? `${displayTrack} (${romajiTrack})` : displayTrack}
+                >
+                  <div className="max-w-full overflow-hidden whitespace-nowrap text-xs pointer-events-none">
+                    <span
+                      className={`text-cyan-300 font-medium text-[11px] ${
+                        shouldMarquee ? 'animate-aether-marquee' : 'truncate block'
+                      }`}
+                    >
+                      {displayTrack}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Compact Media Transport Controls */}
+                <div className="flex items-center gap-0.5 flex-shrink-0">
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPrev();
+                    }}
+                    className="p-1 text-cyan-400 hover:text-cyan-200 transition-colors cursor-pointer"
+                    title="Previous Track"
+                  >
+                    <SkipBack className="w-3 h-3" />
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPlayPause();
+                    }}
+                    className="p-1 text-cyan-300 hover:text-white transition-colors cursor-pointer"
+                    title={media.is_playing ? 'Pause' : 'Play'}
+                  >
+                    {media.is_playing ? (
+                      <Pause className="w-3.5 h-3.5" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onNext();
+                    }}
+                    className="p-1 text-cyan-400 hover:text-cyan-200 transition-colors cursor-pointer"
+                    title="Next Track"
+                  >
+                    <SkipForward className="w-3 h-3" />
+                  </button>
+                </div>
+
+                {/* Right Mini Audio Visualizer */}
+                <div
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    toggleExpand();
+                  }}
+                  className="flex items-center gap-0.5 h-3 cursor-pointer flex-shrink-0"
+                  title="Double-click to expand dashboard"
+                >
+                  <motion.div
+                    animate={
+                      media.is_playing ? { height: ['4px', '13px', '6px'] } : { height: '3px' }
+                    }
+                    transition={{ repeat: Infinity, duration: 0.55 }}
+                    className="w-0.5 bg-cyan-400 rounded-full"
+                  />
+                  <motion.div
+                    animate={
+                      media.is_playing ? { height: ['12px', '5px', '14px'] } : { height: '3px' }
+                    }
+                    transition={{ repeat: Infinity, duration: 0.45, delay: 0.1 }}
+                    className="w-0.5 bg-sky-400 rounded-full"
+                  />
+                  <motion.div
+                    animate={
+                      media.is_playing ? { height: ['5px', '14px', '4px'] } : { height: '3px' }
+                    }
+                    transition={{ repeat: Infinity, duration: 0.65, delay: 0.2 }}
+                    className="w-0.5 bg-blue-400 rounded-full"
+                  />
+                </div>
+              </motion.div>
+            ) : compactStatsActive ? (
+              /* IDLE STATS MODE: THE PARTITIONED HUD (CONCEPT A) */
+              <motion.div
+                key="compact-stats"
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="relative z-10 flex items-center w-full h-full py-1 box-border"
+                style={{
+                  paddingLeft: '12px',
+                  paddingRight: '12.5px',
+                }}
+              >
+                <div
+                  className="flex items-center justify-center flex-shrink-0 cursor-pointer w-[36px]"
+                  title="Double-click eye to hide stats, stroke to pet, click to wink"
+                >
+                  <EyesCompanion
+                    mood="idle"
+                    isMusicPlaying={false}
+                    cpuUsage={metrics.cpu_usage}
+                    isCharging={metrics.is_charging}
+                    isDragging={isDragging}
+                    size="small"
+                    onDoubleClick={() => setShowIdleStats(false)}
+                  />
+                </div>
+
+                {/* Micro Vertical Hairline Partition */}
+                <div
+                  style={{
+                    width: '1.5px',
+                    height: '18px',
+                    backgroundColor: isTransparentMode
+                      ? 'rgba(255, 255, 255, 0.22)'
+                      : 'rgba(255, 255, 255, 0.45)',
+                    boxShadow: isTransparentMode
+                      ? 'none'
+                      : '0 0 4px rgba(255, 255, 255, 0.25)',
+                    borderRadius: '9999px',
+                    marginLeft: '10px',
+                    marginRight: '10px',
+                    flexShrink: 0,
+                  }}
+                  aria-hidden="true"
+                />
+
+                {/* Hardware Stats HUD */}
+                <div
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    toggleExpand();
+                  }}
+                  className="flex items-center gap-[6px] text-[10px] font-mono text-neutral-300 select-none cursor-grab active:cursor-grabbing flex-shrink-0"
+                  title="Double-click for full dashboard, right-click to choose metrics or quit"
+                >
+                  {visibleStats.cpu && (
+                    <div
+                      className="flex items-center justify-between w-[40px] flex-shrink-0"
+                      title={`CPU: ${metrics.cpu_usage.toFixed(0)}%`}
+                    >
+                      <Cpu className="w-3 h-3 text-emerald-400 flex-shrink-0" />
+                      <span
+                        className={`tabular-nums text-right ml-auto ${
+                          metrics.cpu_usage > 80
+                            ? 'text-rose-400 font-semibold'
+                            : 'text-neutral-100 font-medium'
+                        }`}
+                      >
+                        {metrics.cpu_usage.toFixed(0)}%
+                      </span>
+                    </div>
+                  )}
+
+                  {visibleStats.ram && (
+                    <div
+                      className="flex items-center justify-between w-[40px] flex-shrink-0"
+                      title={`RAM: ${metrics.ram_percentage.toFixed(0)}%`}
+                    >
+                      <MemoryStick className="w-3 h-3 text-sky-400 flex-shrink-0" />
+                      <span
+                        className={`tabular-nums text-right ml-auto ${
+                          metrics.ram_percentage > 85
+                            ? 'text-rose-400 font-semibold'
+                            : 'text-neutral-100 font-medium'
+                        }`}
+                      >
+                        {metrics.ram_percentage.toFixed(0)}%
+                      </span>
+                    </div>
+                  )}
+
+                  {visibleStats.gpu && (
+                    <div
+                      className="flex items-center justify-between w-[40px] flex-shrink-0"
+                      title={
+                        metrics.gpu_usage !== null && metrics.gpu_usage !== undefined
+                          ? `GPU: ${metrics.gpu_usage.toFixed(0)}%`
+                          : 'GPU: N/A'
+                      }
+                    >
+                      <Gpu className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                      <span
+                        className={`tabular-nums text-right ml-auto ${
+                          (metrics.gpu_usage ?? 0) > 80
+                            ? 'text-rose-400 font-semibold'
+                            : 'text-neutral-100 font-medium'
+                        }`}
+                      >
+                        {metrics.gpu_usage !== null && metrics.gpu_usage !== undefined
+                          ? `${metrics.gpu_usage.toFixed(0)}%`
+                          : '--'}
+                      </span>
+                    </div>
+                  )}
+
+                  {visibleStats.battery && hasBattery && (
+                    <div
+                      className="flex items-center justify-between w-[42px] flex-shrink-0"
+                      title={
+                        metrics.is_charging
+                          ? `Charging: ${metrics.battery_percentage}%`
+                          : `Battery: ${metrics.battery_percentage}%`
+                      }
+                    >
+                      {metrics.is_charging ? (
+                        <BatteryCharging className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 animate-pulse" />
+                      ) : (metrics.battery_percentage ?? 100) > 75 ? (
+                        <BatteryFull className="w-3 h-3 text-emerald-400 flex-shrink-0" />
+                      ) : (metrics.battery_percentage ?? 100) > 25 ? (
+                        <BatteryMedium className="w-3 h-3 text-sky-400 flex-shrink-0" />
+                      ) : (
+                        <BatteryLow className="w-3 h-3 text-rose-400 flex-shrink-0" />
+                      )}
+                      <span
+                        className={`tabular-nums text-right ml-auto ${
+                          (metrics.battery_percentage ?? 100) <= 20
+                            ? 'text-rose-400 font-semibold'
+                            : 'text-neutral-100 font-medium'
+                        }`}
+                      >
+                        {metrics.battery_percentage}%
+                      </span>
+                    </div>
+                  )}
+
+                  {visibleStats.net && (
+                    <div className="flex items-center gap-[2px] font-semibold flex-shrink-0">
+                      <span
+                        className="flex items-center justify-between text-emerald-300 w-[42px] flex-shrink-0"
+                        title={`Download: ${formatSpeed(metrics.net_download_kbps)}/s`}
+                      >
+                        <ArrowDown className="w-2.5 h-2.5 flex-shrink-0" />
+                        <span className="tabular-nums text-right ml-auto">
+                          {formatSpeed(metrics.net_download_kbps)}
+                        </span>
+                      </span>
+                      <span
+                        className="flex items-center justify-between text-sky-300 w-[42px] flex-shrink-0"
+                        title={`Upload: ${formatSpeed(metrics.net_upload_kbps)}/s`}
+                      >
+                        <ArrowUp className="w-2.5 h-2.5 flex-shrink-0" />
+                        <span className="tabular-nums text-right ml-auto">
+                          {formatSpeed(metrics.net_upload_kbps)}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            ) : (
+              /* IDLE MINIMALIST MODE: ONLY EYES COMPANION */
+              <motion.div
+                key="compact-idle"
+                initial={{ opacity: 0, scale: 0.94 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.94 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
-                  toggleExpand();
+                  setShowIdleStats(true);
                 }}
-                className="flex-1 min-w-0 flex items-center justify-center px-1 overflow-hidden cursor-grab active:cursor-grabbing"
-                title={romajiTrack ? `${displayTrack} (${romajiTrack})` : displayTrack}
-              >
-                <div className="flex items-center gap-1.5 max-w-full text-xs truncate pointer-events-none">
-                  <span className="text-cyan-300 font-medium truncate text-[11px]">
-                    {displayTrack}
-                  </span>
-                </div>
-              </div>
-
-              {/* Compact Media Transport Controls (Prev, Play/Pause, Next) - Styled in Electric Cyan/Blue */}
-              <div className="flex items-center gap-0.5 flex-shrink-0">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPrev();
-                  }}
-                  className="p-1 text-cyan-400 hover:text-cyan-200 transition-colors cursor-pointer"
-                  title="Previous Track"
-                >
-                  <SkipBack className="w-3 h-3" />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPlayPause();
-                  }}
-                  className="p-1 text-cyan-300 hover:text-white transition-colors cursor-pointer"
-                  title={media.is_playing ? 'Pause' : 'Play'}
-                >
-                  {media.is_playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onNext();
-                  }}
-                  className="p-1 text-cyan-400 hover:text-cyan-200 transition-colors cursor-pointer"
-                  title="Next Track"
-                >
-                  <SkipForward className="w-3 h-3" />
-                </button>
-              </div>
-
-              {/* Right Mini Audio Visualizer */}
-              <div
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  toggleExpand();
-                }}
-                className="flex items-center gap-0.5 h-3 cursor-pointer flex-shrink-0"
-                title="Double-click to expand dashboard"
-              >
-                <motion.div
-                  animate={media.is_playing ? { height: ['4px', '13px', '6px'] } : { height: '3px' }}
-                  transition={{ repeat: Infinity, duration: 0.55 }}
-                  className="w-0.5 bg-cyan-400 rounded-full"
-                />
-                <motion.div
-                  animate={media.is_playing ? { height: ['12px', '5px', '14px'] } : { height: '3px' }}
-                  transition={{ repeat: Infinity, duration: 0.45, delay: 0.1 }}
-                  className="w-0.5 bg-sky-400 rounded-full"
-                />
-                <motion.div
-                  animate={media.is_playing ? { height: ['5px', '14px', '4px'] } : { height: '3px' }}
-                  transition={{ repeat: Infinity, duration: 0.65, delay: 0.2 }}
-                  className="w-0.5 bg-blue-400 rounded-full"
-                />
-              </div>
-            </motion.div>
-          ) : showIdleStats ? (
-            /* IDLE STATS MODE: THE PARTITIONED HUD (CONCEPT A) */
-            <motion.div
-              key="compact-stats"
-              initial={{ opacity: 0, scale: 0.96, filter: 'blur(3px)' }}
-              animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
-              exit={{ opacity: 0, scale: 0.96, filter: 'blur(3px)' }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-              className="relative z-10 flex items-center w-full h-full py-1 box-border"
-              style={{
-                display: 'flex',
-                flexDirection: 'row',
-                alignItems: 'center',
-                width: '100%',
-                height: '100%',
-                paddingLeft: '12px',
-                paddingRight: '12.5px',
-                boxSizing: 'border-box',
-              }}
-            >
-              {/* Eyes Companion (Left Partition - double-click to collapse stats) */}
-              <div
-                className="flex items-center justify-center flex-shrink-0 cursor-pointer w-[36px]"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '36px' }}
-                title="Double-click eye to hide stats, stroke to pet, click to wink"
+                className="relative z-10 flex items-center justify-center w-full h-full px-2 py-1 cursor-pointer active:cursor-grabbing"
+                title="Click to wink, double-click to view stats, drag to move"
               >
                 <EyesCompanion
                   mood="idle"
@@ -801,158 +1039,28 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                   isCharging={metrics.is_charging}
                   isDragging={isDragging}
                   size="small"
-                  onDoubleClick={() => setShowIdleStats(false)}
+                  onDoubleClick={() => setShowIdleStats(true)}
                 />
-              </div>
-
-              {/* Micro Vertical Hairline Partition: 18px height, 1.5px width, 10px symmetric spacing */}
-              <div
-                style={{
-                  width: '1.5px',
-                  height: '18px',
-                  backgroundColor: isTransparentMode
-                    ? 'rgba(255, 255, 255, 0.22)'
-                    : 'rgba(255, 255, 255, 0.45)',
-                  boxShadow: isTransparentMode
-                    ? 'none'
-                    : '0 0 4px rgba(255, 255, 255, 0.25)',
-                  borderRadius: '9999px',
-                  marginLeft: '10px',
-                  marginRight: '10px',
-                  flexShrink: 0,
-                }}
-                aria-hidden="true"
-              />
-
-              {/* Hardware Stats HUD (Right Partition - Draggable, Double-click to expand dashboard) */}
-              <div
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  toggleExpand();
-                }}
-                className="flex items-center gap-[6px] text-[10px] font-mono text-neutral-300 select-none cursor-grab active:cursor-grabbing flex-shrink-0"
-                title="Double-click for full dashboard, right-click to choose metrics or quit"
-              >
-                {/* 1. CPU Item: [ <Cpu /> + % ] (Fixed-width box, right-aligned to prevent jitter) */}
-                {visibleStats.cpu && (
-                  <div className="flex items-center justify-between w-[40px] flex-shrink-0" title={`CPU: ${metrics.cpu_usage.toFixed(0)}%`}>
-                    <Cpu className="w-3 h-3 text-emerald-400 flex-shrink-0" />
-                    <span className={`tabular-nums text-right ml-auto ${metrics.cpu_usage > 80 ? 'text-rose-400 font-semibold' : 'text-neutral-100 font-medium'}`}>
-                      {metrics.cpu_usage.toFixed(0)}%
-                    </span>
-                  </div>
-                )}
-
-                {/* 2. RAM Item: [ <MemoryStick /> + % ] (Fixed-width box, right-aligned to prevent jitter) */}
-                {visibleStats.ram && (
-                  <div className="flex items-center justify-between w-[40px] flex-shrink-0" title={`RAM: ${metrics.ram_percentage.toFixed(0)}%`}>
-                    <MemoryStick className="w-3 h-3 text-sky-400 flex-shrink-0" />
-                    <span className={`tabular-nums text-right ml-auto ${metrics.ram_percentage > 85 ? 'text-rose-400 font-semibold' : 'text-neutral-100 font-medium'}`}>
-                      {metrics.ram_percentage.toFixed(0)}%
-                    </span>
-                  </div>
-                )}
-
-                {/* 3. GPU Item: [ <Gpu /> + % ] (Fixed-width box, right-aligned to prevent jitter) */}
-                {visibleStats.gpu && (
-                  <div className="flex items-center justify-between w-[40px] flex-shrink-0" title={`GPU: ${(metrics.gpu_usage ?? 0).toFixed(0)}%`}>
-                    <Gpu className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-                    <span className={`tabular-nums text-right ml-auto ${(metrics.gpu_usage ?? 0) > 80 ? 'text-rose-400 font-semibold' : 'text-neutral-100 font-medium'}`}>
-                      {(metrics.gpu_usage ?? 0).toFixed(0)}%
-                    </span>
-                  </div>
-                )}
-
-                {/* 4. Battery Indicator (if present) (Fixed-width box, right-aligned to prevent jitter) */}
-                {visibleStats.battery && hasBattery && (
-                  <div
-                    className="flex items-center justify-between w-[42px] flex-shrink-0"
-                    title={metrics.is_charging ? `Charging: ${metrics.battery_percentage}%` : `Battery: ${metrics.battery_percentage}%`}
-                  >
-                    {metrics.is_charging ? (
-                      <BatteryCharging className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 animate-pulse" />
-                    ) : (metrics.battery_percentage ?? 100) > 75 ? (
-                      <BatteryFull className="w-3 h-3 text-emerald-400 flex-shrink-0" />
-                    ) : (metrics.battery_percentage ?? 100) > 25 ? (
-                      <BatteryMedium className="w-3 h-3 text-sky-400 flex-shrink-0" />
-                    ) : (
-                      <BatteryLow className="w-3 h-3 text-rose-400 flex-shrink-0" />
-                    )}
-                    <span className={`tabular-nums text-right ml-auto ${(metrics.battery_percentage ?? 100) <= 20 ? 'text-rose-400 font-semibold' : 'text-neutral-100 font-medium'}`}>
-                      {metrics.battery_percentage}%
-                    </span>
-                  </div>
-                )}
-
-                {/* 5. Bandwidth Download & Upload (Fixed-width boxes, right-aligned to prevent jitter) */}
-                {visibleStats.net && (
-                  <div className="flex items-center gap-[2px] font-semibold flex-shrink-0">
-                    <span className="flex items-center justify-between text-emerald-300 w-[35px] flex-shrink-0" title={`Download: ${formatSpeed(metrics.net_download_kbps)}/s`}>
-                      <ArrowDown className="w-2.5 h-2.5 flex-shrink-0" />
-                      <span className="tabular-nums text-right ml-auto truncate">{formatSpeed(metrics.net_download_kbps)}</span>
-                    </span>
-                    <span className="flex items-center justify-between text-sky-300 w-[35px] flex-shrink-0" title={`Upload: ${formatSpeed(metrics.net_upload_kbps)}/s`}>
-                      <ArrowUp className="w-2.5 h-2.5 flex-shrink-0" />
-                      <span className="tabular-nums text-right ml-auto truncate">{formatSpeed(metrics.net_upload_kbps)}</span>
-                    </span>
-                  </div>
-                )}
-              </div>
-            </motion.div>
+              </motion.div>
+            )
           ) : (
-            /* IDLE MINIMALIST MODE: ONLY EYES COMPANION */
-            <motion.div
-              key="compact-idle"
-              initial={{ opacity: 0, scale: 0.92, filter: 'blur(3px)' }}
-              animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
-              exit={{ opacity: 0, scale: 0.92, filter: 'blur(3px)' }}
-              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                setShowIdleStats(true);
-              }}
-              className="relative z-10 flex items-center justify-center w-full h-full px-2 py-1 cursor-pointer active:cursor-grabbing"
-              title="Click to wink, double-click to view stats, drag to move"
-            >
-              <EyesCompanion
-                mood="idle"
-                isMusicPlaying={false}
-                cpuUsage={metrics.cpu_usage}
-                isCharging={metrics.is_charging}
-                isDragging={isDragging}
-                size="small"
-                onDoubleClick={() => setShowIdleStats(true)}
-              />
-            </motion.div>
-          )
-        )}
-        </AnimatePresence>
-
-        {/* EXPANDED / LYRICS MODE */}
-        {mode !== 'compact' && (
-          <AnimatePresence mode="popLayout" initial={false}>
+            /* EXPANDED / LYRICS MODE */
             <motion.div
               key={mode}
-              initial={{ opacity: 0, scale: 0.96, filter: 'blur(4px)' }}
-              animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
-              exit={{ opacity: 0, scale: 0.96, filter: 'blur(4px)' }}
-              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
               className="relative z-10 flex flex-col w-full h-full justify-between p-3.5"
               onClick={(e) => e.stopPropagation()}
             >
-              {/* Unified Header: Eyes Companion & Song Title/Artist (Draggable) */}
+              {/* Unified Header */}
               <div
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
                 className={`flex items-center justify-between pb-2 border-b mb-1.5 ${
-                  isTransparentMode ? 'border-transparent' : 'border-white/10'
+                  isTransparentMode ? 'border-white/15' : 'border-white/10'
                 } cursor-grab active:cursor-grabbing flex-shrink-0`}
                 title="Drag header to move"
               >
@@ -966,29 +1074,32 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                     size="medium"
                   />
                   <div className="flex flex-col min-w-0 max-w-[190px]">
-                    <span className="text-xs font-semibold text-white tracking-wide truncate" title={media.title}>
+                    <span
+                      className="text-xs font-semibold text-white tracking-wide truncate"
+                      title={media.title}
+                    >
                       {media.title || 'AetherIsland'}
                     </span>
-                    <span className="text-[10px] text-cyan-300/80 -mt-0.5 truncate" title={media.artist}>
-                      {media.artist || (isDockTop ? 'Top Notch' : isDockBottom ? 'Bottom Dock' : 'Floating Pill')}
+                    <span
+                      className="text-[10px] text-cyan-300/80 -mt-0.5 truncate"
+                      title={media.artist}
+                    >
+                      {media.artist ||
+                        (isDockTop ? 'Top Notch' : isDockBottom ? 'Bottom Dock' : 'Floating Pill')}
                     </span>
                   </div>
                 </div>
 
+                {/* Stop pointerdown propagation so header drag never hijacks button clicks */}
                 <div
-                  className={`flex items-center gap-1 rounded-full p-0.5 ${
-                    isTransparentMode ? 'bg-transparent border-transparent' : 'bg-white/5 border border-white/10'
-                  }`}
+                  className="flex items-center gap-1 rounded-full p-0.5 bg-white/5 border border-white/10"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onMouseDown={(e) => e.stopPropagation()}
                 >
                   {mode === 'lyrics' ? (
                     <button
                       onClick={() => setMode('expanded')}
-                      className={`px-2.5 py-1 text-xs rounded-full transition-all flex items-center gap-1 cursor-pointer active:scale-95 ${
-                        isTransparentMode
-                          ? 'text-cyan-300'
-                          : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-medium shadow-sm'
-                      }`}
+                      className="px-2.5 py-1 text-xs rounded-full transition-all flex items-center gap-1 cursor-pointer active:scale-95 bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-medium shadow-sm"
                     >
                       <Disc className="w-3 h-3" />
                       <span>Player</span>
@@ -1002,9 +1113,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                         }}
                         className={`px-2.5 py-1 text-xs rounded-full transition-all flex items-center gap-1 cursor-pointer active:scale-95 border ${
                           mode === 'expanded' && activeTab === 'media'
-                            ? isTransparentMode
-                              ? 'text-cyan-300 border-transparent font-medium'
-                              : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30 font-medium shadow-sm'
+                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30 font-medium shadow-sm'
                             : 'text-neutral-400 hover:text-white hover:bg-white/5 border-transparent'
                         }`}
                       >
@@ -1019,9 +1128,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                         }}
                         className={`px-2.5 py-1 text-xs rounded-full transition-all flex items-center gap-1 cursor-pointer active:scale-95 border ${
                           mode === 'expanded' && activeTab === 'system'
-                            ? isTransparentMode
-                              ? 'text-cyan-300 border-transparent font-medium'
-                              : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30 font-medium shadow-sm'
+                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30 font-medium shadow-sm'
                             : 'text-neutral-400 hover:text-white hover:bg-white/5 border-transparent'
                         }`}
                       >
@@ -1035,12 +1142,12 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                     onClick={() => setIsTransparentMode((prev) => !prev)}
                     className={`p-1 rounded-full transition-colors cursor-pointer active:scale-90 ${
                       isTransparentMode
-                        ? 'text-cyan-300 hover:text-cyan-100'
+                        ? 'text-cyan-300 bg-cyan-500/15 hover:text-cyan-100'
                         : 'text-neutral-400 hover:text-white hover:bg-white/10'
                     }`}
                     title={
                       isTransparentMode
-                        ? 'Ghost Mode Active (Transparent / Hold Alt to interact) - Click for Solid Mode'
+                        ? 'Ghost Mode Active (Transparent / Hold Alt to interact on Windows) - Click for Solid Mode'
                         : 'Solid Mode Active - Click for Ghost Mode'
                     }
                   >
@@ -1066,9 +1173,10 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                   isLoading={isLyricsLoading}
                   onSeek={onSeek}
                   onPlayPause={onPlayPause}
-                  onBack={() => setMode('expanded')}
                   onLyricsChange={onLyricsChange}
                   isGhost={isTransparentMode}
+                  showAmbientLyrics={showAmbientLyrics}
+                  onToggleAmbientLyrics={() => setShowAmbientLyrics((prev) => !prev)}
                 />
               ) : activeTab === 'media' ? (
                 <MediaController
@@ -1085,20 +1193,25 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                 <div className="flex flex-col gap-2.5">
                   <SystemDashboard
                     metrics={metrics}
+                    history={metricsHistory}
                     visibleStats={visibleStats}
                     onToggleStat={handleToggleStat}
                     isGhost={isTransparentMode}
                   />
                   {/* Mini Media Bar inside System Tab */}
                   <div
-                    className={`flex items-center justify-between rounded-xl px-3 py-2 ${
+                    className={`flex items-center justify-between rounded-xl px-3 py-2 border ${
                       isTransparentMode
-                        ? 'bg-transparent border-transparent'
-                        : 'bg-neutral-900/80 border border-white/5'
+                        ? 'bg-white/5 border-white/10'
+                        : 'bg-neutral-900/80 border-white/10'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <Music2 className="w-4 h-4 text-cyan-400 flex-shrink-0 animate-pulse" />
+                      <Music2
+                        className={`w-4 h-4 text-cyan-400 flex-shrink-0 ${
+                          media.is_playing ? 'animate-pulse' : 'opacity-65'
+                        }`}
+                      />
                       <div className="flex flex-col min-w-0">
                         <span className="text-xs font-medium text-white truncate max-w-[180px]">
                           {media.title || 'No Media'}
@@ -1112,19 +1225,41 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                     <div className="flex items-center gap-1">
                       <button
                         onClick={onPrev}
-                        className="p-1 text-cyan-400 hover:text-cyan-200 transition-colors cursor-pointer"
+                        disabled={!media.has_media}
+                        title="Previous Track"
+                        className={`p-1 text-cyan-400 transition-all ${
+                          media.has_media
+                            ? 'hover:text-cyan-200 active:scale-90 cursor-pointer'
+                            : 'opacity-40 cursor-not-allowed'
+                        }`}
                       >
                         <SkipBack className="w-3.5 h-3.5" />
                       </button>
                       <button
                         onClick={onPlayPause}
-                        className="p-1 text-cyan-300 hover:text-white transition-colors cursor-pointer"
+                        disabled={!media.has_media}
+                        title={media.is_playing ? 'Pause' : 'Play'}
+                        className={`p-1 text-cyan-300 transition-all ${
+                          media.has_media
+                            ? 'hover:text-white active:scale-90 cursor-pointer'
+                            : 'opacity-40 cursor-not-allowed'
+                        }`}
                       >
-                        {media.is_playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                        {media.is_playing ? (
+                          <Pause className="w-3.5 h-3.5" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
                       </button>
                       <button
                         onClick={onNext}
-                        className="p-1 text-cyan-400 hover:text-cyan-200 transition-colors cursor-pointer"
+                        disabled={!media.has_media}
+                        title="Next Track"
+                        className={`p-1 text-cyan-400 transition-all ${
+                          media.has_media
+                            ? 'hover:text-cyan-200 active:scale-90 cursor-pointer'
+                            : 'opacity-40 cursor-not-allowed'
+                        }`}
                       >
                         <SkipForward className="w-3.5 h-3.5" />
                       </button>
@@ -1133,11 +1268,11 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
                 </div>
               )}
             </motion.div>
-          </AnimatePresence>
-        )}
+          )}
+        </AnimatePresence>
       </motion.div>
 
-      {/* Ghost Mode Ambient Lyrics: single active line, adjacent to the untouched pill */}
+      {/* Ghost Mode Ambient Lyrics: single active line, adjacent to the pill */}
       {isAmbientLyricsVisible && (
         <div
           className="absolute left-1/2 -translate-x-1/2 z-20 flex justify-center px-3 pointer-events-none"
